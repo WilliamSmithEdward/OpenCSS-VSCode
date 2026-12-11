@@ -1,0 +1,601 @@
+{
+  "name": "opencss",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "1.0.0",
+  "publisher": "WilliamSmithE",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WilliamSmithEdward/OpenCSS-VSCode"
+  },
+  "bugs": {
+    "url": "https://github.com/WilliamSmithEdward/OpenCSS-VSCode/issues"
+  },
+  "homepage": "https://github.com/WilliamSmithEdward/OpenCSS-VSCode#readme",
+  "private": true,
+  "icon": "assets/opencss.png",
+  "galleryBanner": {
+    "color": "#1E3A8A",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "postcss",
+    "tailwind",
+    "css-modules",
+    "intellisense",
+    "formatter",
+    "color-picker",
+    "oklch",
+    "specificity",
+    "design-tokens",
+    "wcag"
+  ],
+  "main": "./out/extension.js",
+  "l10n": "./l10n",
+  "activationEvents": [
+    "onLanguage:css",
+    "onLanguage:scss",
+    "onLanguage:less",
+    "onLanguage:postcss",
+    "workspaceContains:**/*.css",
+    "workspaceContains:**/*.scss",
+    "workspaceContains:**/*.less"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "All language analysis, navigation, color picking, specificity, formatting, and Design Tokens Explorer work in an untrusted workspace. External Stylelint, Prettier, Biome, and Lightning CSS commands are disabled there.",
+      "restrictedConfigurations": [
+        "opencss.stylelint.command",
+        "opencss.prettier.command",
+        "opencss.biome.command",
+        "opencss.lightningcss.command"
+      ]
+    }
+  },
+  "contributes": {
+    "configurationDefaults": {
+      "css.validate": false,
+      "scss.validate": false,
+      "less.validate": false
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencss",
+          "title": "%viewsContainers.activitybar.opencss.title%",
+          "icon": "assets/opencss-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencss": [
+        {
+          "id": "opencss.tokens",
+          "name": "%views.opencss.tokens.name%",
+          "icon": "assets/opencss-activity.svg"
+        },
+        {
+          "id": "opencss.launchpad",
+          "name": "%views.opencss.launchpad.name%",
+          "icon": "assets/opencss-activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "opencss.tokens",
+        "contents": "%viewsWelcome.tokens.contents%"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "css",
+        "path": "./snippets/css.json"
+      },
+      {
+        "language": "scss",
+        "path": "./snippets/css.json"
+      },
+      {
+        "language": "less",
+        "path": "./snippets/css.json"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "opencss.start",
+        "title": "%walkthroughs.start.title%",
+        "description": "%walkthroughs.start.description%",
+        "steps": [
+          {
+            "id": "tokens",
+            "title": "%walkthroughs.start.steps.tokens.title%",
+            "description": "%walkthroughs.start.steps.tokens.description%",
+            "media": {
+              "markdown": "assets/walkthrough/tokens.md"
+            },
+            "completionEvents": [
+              "onView:opencss.tokens"
+            ]
+          },
+          {
+            "id": "modern",
+            "title": "%walkthroughs.start.steps.modern.title%",
+            "description": "%walkthroughs.start.steps.modern.description%",
+            "media": {
+              "markdown": "assets/walkthrough/modern.md"
+            },
+            "completionEvents": [
+              "onSettingChanged:opencss.target"
+            ]
+          },
+          {
+            "id": "format",
+            "title": "%walkthroughs.start.steps.format.title%",
+            "description": "%walkthroughs.start.steps.format.description%",
+            "media": {
+              "markdown": "assets/walkthrough/format.md"
+            },
+            "completionEvents": [
+              "onCommand:opencss.formatFiles",
+              "onCommand:opencss.sortProperties"
+            ]
+          }
+        ]
+      }
+    ],
+    "colors": [
+      {
+        "id": "opencss.todoForeground",
+        "description": "%colors.todoForeground.description%",
+        "defaults": {
+          "dark": "#FFB86C",
+          "light": "#B35900",
+          "highContrast": "#FFD700",
+          "highContrastLight": "#7A3D00"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "opencss.sortProperties",
+        "title": "%commands.sortProperties.title%",
+        "category": "OpenCSS",
+        "icon": "$(list-ordered)"
+      },
+      {
+        "command": "opencss.convertPxRem",
+        "title": "%commands.convertPxRem.title%",
+        "category": "OpenCSS",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "opencss.formatFiles",
+        "title": "%commands.formatFiles.title%",
+        "category": "OpenCSS",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "opencss.organizeImports",
+        "title": "%commands.organizeImports.title%",
+        "category": "OpenCSS"
+      },
+      {
+        "command": "opencss.analyseWorkspace",
+        "title": "%commands.analyseWorkspace.title%",
+        "category": "OpenCSS",
+        "icon": "$(search)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "opencss.copySelector",
+        "title": "%commands.copySelector.title%",
+        "category": "OpenCSS"
+      },
+      {
+        "command": "opencss.showDependencies",
+        "title": "%commands.showDependencies.title%",
+        "category": "OpenCSS"
+      },
+      {
+        "command": "opencss.showDependants",
+        "title": "%commands.showDependants.title%",
+        "category": "OpenCSS"
+      },
+      {
+        "command": "opencss.reindex",
+        "title": "%commands.reindex.title%",
+        "category": "OpenCSS",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "opencss.openSettings",
+        "title": "%commands.openSettings.title%",
+        "category": "OpenCSS",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "opencss.showLog",
+        "title": "%commands.showLog.title%",
+        "category": "OpenCSS"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "opencss.sortProperties",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "group": "1_modification@80"
+        },
+        {
+          "command": "opencss.convertPxRem",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "group": "1_modification@81"
+        },
+        {
+          "command": "opencss.organizeImports",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "group": "1_modification@82"
+        },
+        {
+          "command": "opencss.copySelector",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "group": "9_cutcopypaste@9"
+        },
+        {
+          "command": "opencss.showDependencies",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "group": "navigation@90"
+        },
+        {
+          "command": "opencss.showDependants",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "group": "navigation@91"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "opencss.formatFiles",
+          "when": "explorerResourceIsFolder || resourceLangId == css || resourceLangId == scss || resourceLangId == less",
+          "group": "z_opencss@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "opencss.reindex",
+          "when": "view == opencss.tokens || view == opencss.launchpad",
+          "group": "navigation@1"
+        },
+        {
+          "command": "opencss.openSettings",
+          "when": "view == opencss.launchpad",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": [
+      {
+        "title": "%configuration.General.title%",
+        "properties": {
+          "opencss.target": {
+            "type": "string",
+            "order": 0,
+            "scope": "resource",
+            "enum": [
+              "latest",
+              "newly-available",
+              "widely-available"
+            ],
+            "default": "latest",
+            "description": "%configuration.General.target.description%"
+          },
+          "opencss.rootFontSize": {
+            "type": "number",
+            "order": 1,
+            "scope": "resource",
+            "minimum": 1,
+            "default": 16,
+            "description": "%configuration.General.rootFontSize.description%"
+          },
+          "opencss.markupIntegration": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.General.markupIntegration.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Indexing.title%",
+        "properties": {
+          "opencss.index.maxFileSize": {
+            "type": "number",
+            "order": 0,
+            "scope": "resource",
+            "minimum": 1000,
+            "default": 1000000,
+            "description": "%configuration.Indexing.maxFileSize.description%"
+          },
+          "opencss.index.exclude": {
+            "type": "array",
+            "order": 1,
+            "scope": "resource",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "**/node_modules/**",
+              "**/.git/**",
+              "**/dist/**",
+              "**/build/**",
+              "**/.next/**",
+              "**/.nuxt/**",
+              "**/coverage/**",
+              "**/*.min.css"
+            ],
+            "description": "%configuration.Indexing.exclude.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Diagnostics.title%",
+        "properties": {
+          "opencss.diagnostics.enable": {
+            "type": "boolean",
+            "order": 0,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Diagnostics.enable.description%"
+          },
+          "opencss.diagnostics.scope": {
+            "type": "string",
+            "order": 1,
+            "scope": "resource",
+            "enum": [
+              "open",
+              "workspace"
+            ],
+            "default": "open",
+            "description": "%configuration.Diagnostics.scope.description%"
+          },
+          "opencss.diagnostics.problems": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Diagnostics.problems.description%"
+          },
+          "opencss.diagnostics.exclude": {
+            "type": "array",
+            "order": 3,
+            "scope": "resource",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "**/node_modules/**",
+              "**/dist/**",
+              "**/build/**",
+              "**/*.min.css"
+            ],
+            "description": "%configuration.Diagnostics.exclude.description%"
+          },
+          "opencss.diagnostics.severity": {
+            "type": "object",
+            "order": 4,
+            "scope": "resource",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "info",
+                "hint",
+                "off"
+              ]
+            },
+            "default": {},
+            "description": "%configuration.Diagnostics.severity.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Formatting.title%",
+        "properties": {
+          "opencss.format.engine": {
+            "type": "string",
+            "order": 0,
+            "scope": "resource",
+            "enum": [
+              "opencss",
+              "prettier",
+              "biome"
+            ],
+            "default": "opencss",
+            "description": "%configuration.Formatting.engine.description%"
+          },
+          "opencss.format.sortOrder": {
+            "type": "string",
+            "order": 1,
+            "scope": "resource",
+            "enum": [
+              "concentric",
+              "alphabetical"
+            ],
+            "default": "concentric",
+            "description": "%configuration.Formatting.sortOrder.description%"
+          },
+          "opencss.format.newlineBetweenRules": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Formatting.newlineBetweenRules.description%"
+          },
+          "opencss.files.updateImportsOnMove": {
+            "type": "string",
+            "order": 3,
+            "scope": "resource",
+            "enum": [
+              "prompt",
+              "always",
+              "never"
+            ],
+            "default": "prompt",
+            "description": "%configuration.Formatting.updateImportsOnMove.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Hints.title%",
+        "properties": {
+          "opencss.inlayHints.customPropertyValues": {
+            "type": "boolean",
+            "order": 0,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Hints.customPropertyValues.description%"
+          },
+          "opencss.inlayHints.pxEquivalent": {
+            "type": "boolean",
+            "order": 1,
+            "scope": "resource",
+            "default": false,
+            "description": "%configuration.Hints.pxEquivalent.description%"
+          },
+          "opencss.codeLens.references": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Hints.codeLensReferences.description%"
+          },
+          "opencss.codeLens.specificity": {
+            "type": "boolean",
+            "order": 3,
+            "scope": "resource",
+            "default": false,
+            "description": "%configuration.Hints.codeLensSpecificity.description%"
+          },
+          "opencss.todo.keywords": {
+            "type": "array",
+            "order": 4,
+            "scope": "resource",
+            "items": {
+              "type": "string",
+              "pattern": "^\\w+$"
+            },
+            "uniqueItems": true,
+            "default": [
+              "TODO",
+              "FIXME",
+              "HACK",
+              "XXX",
+              "BUG"
+            ],
+            "description": "%configuration.Hints.todoKeywords.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Tools.title%",
+        "properties": {
+          "opencss.stylelint.run": {
+            "type": "string",
+            "order": 0,
+            "scope": "resource",
+            "enum": [
+              "never",
+              "onSave"
+            ],
+            "default": "never",
+            "description": "%configuration.Tools.stylelintRun.description%"
+          },
+          "opencss.stylelint.command": {
+            "type": "string",
+            "order": 1,
+            "scope": "machine-overridable",
+            "restricted": true,
+            "default": "",
+            "description": "%configuration.Tools.stylelintCommand.description%"
+          },
+          "opencss.prettier.command": {
+            "type": "string",
+            "order": 2,
+            "scope": "machine-overridable",
+            "restricted": true,
+            "default": "",
+            "description": "%configuration.Tools.prettierCommand.description%"
+          },
+          "opencss.biome.command": {
+            "type": "string",
+            "order": 3,
+            "scope": "machine-overridable",
+            "restricted": true,
+            "default": "",
+            "description": "%configuration.Tools.biomeCommand.description%"
+          },
+          "opencss.lightningcss.command": {
+            "type": "string",
+            "order": 4,
+            "scope": "machine-overridable",
+            "restricted": true,
+            "default": "",
+            "description": "%configuration.Tools.lightningcssCommand.description%"
+          }
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "package": "npm run check-types && node esbuild.js --production",
+    "vsix": "vsce package",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "npm run compile && vscode-test",
+    "check": "npm run compile && node scripts/l10n.js --check && npm test",
+    "l10n": "node scripts/l10n.js"
+  },
+  "overrides": {
+    "@vscode/test-cli": {
+      "mocha": "12.0.3"
+    },
+    "@azure/identity": {
+      "@azure/msal-node": "7.1.1"
+    },
+    "glob": "14.0.6",
+    "minimatch": "11.0.10"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.95.0",
+    "@vscode/test-cli": "0.0.15",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
+    "mocha": "12.0.3",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

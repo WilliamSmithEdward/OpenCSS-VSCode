@@ -1,0 +1,974 @@
+/**
+ * Thin VS Code language provider adapters bridging VS Code APIs to `src/core/`.
+ * Covers CSS, SCSS, Less, PostCSS, plus cross-file HTML/JSX/TSX/Vue/Svelte/Astro/PHP adjacency.
+ */
+import { existsSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, dirname, relative, resolve } from 'node:path';
+import * as vscode from 'vscode';
+import {
+  codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, type SortOrder,
+} from './core/actions';
+import { pathAt } from './core/ast';
+import { checkDoc, type Severity } from './core/checks';
+import { formatHex, formatHsl, formatOklch, formatRgb, parseColor } from './core/color';
+import { compileErrors } from './core/compile';
+import { formatCss, formatCssRange } from './core/format';
+import { globToRegExp, matchesAny } from './core/glob';
+import { dialectForPath } from './core/lexer';
+import { markupContextAt } from './core/markup';
+import { documentLinks, foldingRanges, selectionRanges } from './core/ranges';
+import {
+  openDoc, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES, type CompletionEntry, type Doc, type OutlineSymbol,
+} from './core/service';
+import { resolveNestedSelector } from './core/specificity';
+import { versionErrors, type BaselineTarget } from './core/versions';
+import type { ToolsController } from './tools';
+import { isStyleLanguage, offsetOf, rangeOf, type Workspace } from './workspace';
+
+export const STYLE_SELECTOR: vscode.DocumentSelector = [
+  { language: 'css' },
+  { language: 'scss' },
+  { language: 'less' },
+  { language: 'postcss' },
+];
+
+export const MARKUP_SELECTOR: vscode.DocumentSelector = [
+  { language: 'html' },
+  { language: 'javascriptreact' },
+  { language: 'typescriptreact' },
+  { language: 'vue' },
+  { language: 'svelte' },
+  { language: 'astro' },
+  { language: 'php' },
+];
+
+const LEGEND = new vscode.SemanticTokensLegend(
+  [...SEMANTIC_TOKEN_TYPES],
+  [...SEMANTIC_TOKEN_MODIFIERS],
+);
+
+function mapCompletionKind(k: CompletionEntry['kind']): vscode.CompletionItemKind {
+  switch (k) {
+    case 'property': return vscode.CompletionItemKind.Property;
+    case 'value': return vscode.CompletionItemKind.Value;
+    case 'variable': return vscode.CompletionItemKind.Variable;
+    case 'color': return vscode.CompletionItemKind.Color;
+    case 'function': return vscode.CompletionItemKind.Function;
+    case 'class': return vscode.CompletionItemKind.Class;
+    case 'snippet': return vscode.CompletionItemKind.Snippet;
+    case 'unit': return vscode.CompletionItemKind.Unit;
+    default: return vscode.CompletionItemKind.Keyword;
+  }
+}
+
+function mapOutlineKind(k: OutlineSymbol['kind']): vscode.SymbolKind {
+  switch (k) {
+    case 'rule': return vscode.SymbolKind.Class;
+    case 'at-rule': return vscode.SymbolKind.Namespace;
+    case 'keyframes': return vscode.SymbolKind.Event;
+    case 'mixin': return vscode.SymbolKind.Method;
+    case 'function': return vscode.SymbolKind.Function;
+    case 'variable': return vscode.SymbolKind.Variable;
+    default: return vscode.SymbolKind.Property;
+  }
+}
+
+function mapSeverity(s: Exclude<Severity, 'off'>): vscode.DiagnosticSeverity {
+  switch (s) {
+    case 'error': return vscode.DiagnosticSeverity.Error;
+    case 'warning': return vscode.DiagnosticSeverity.Warning;
+    case 'info': return vscode.DiagnosticSeverity.Information;
+    case 'hint': return vscode.DiagnosticSeverity.Hint;
+  }
+}
+
+export function registerTodos(workspace: Workspace): { disposables: vscode.Disposable[]; shown: Map<string, vscode.Range[]> } {
+  const shown = new Map<string, vscode.Range[]>();
+  const deco = vscode.window.createTextEditorDecorationType({
+    color: new vscode.ThemeColor('opencss.todoForeground'),
+    fontWeight: 'bold',
+    overviewRulerColor: new vscode.ThemeColor('opencss.todoForeground'),
+    overviewRulerLane: vscode.OverviewRulerLane.Right,
+  });
+
+  const update = (editor: vscode.TextEditor | undefined): void => {
+    if (!editor || !isStyleLanguage(editor.document.languageId)) return;
+    const keywords = vscode.workspace.getConfiguration('opencss', editor.document.uri)
+      .get<string[]>('todo.keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
+    if (keywords.length === 0) {
+      shown.set(editor.document.uri.toString(), []);
+      editor.setDecorations(deco, []);
+      return;
+    }
+    const doc = workspace.doc(editor.document);
+    const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (escaped.length === 0) return;
+    const re = new RegExp(`\\b(?:${escaped.join('|')})\\b`, 'g');
+    const ranges: vscode.Range[] = [];
+    for (const c of doc.comments) {
+      for (const m of c.text.matchAll(re)) {
+        const s = c.start + (m.index ?? 0);
+        ranges.push(rangeOf(doc, { start: s, end: s + m[0].length }));
+      }
+    }
+    shown.set(editor.document.uri.toString(), ranges);
+    editor.setDecorations(deco, ranges);
+  };
+
+  for (const ed of vscode.window.visibleTextEditors) update(ed);
+
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const schedule = (ed: vscode.TextEditor): void => {
+    const key = ed.document.uri.toString();
+    const prev = timers.get(key);
+    if (prev) clearTimeout(prev);
+    timers.set(key, setTimeout(() => {
+      timers.delete(key);
+      if (vscode.window.visibleTextEditors.includes(ed)) update(ed);
+    }, 150));
+  };
+
+  return {
+    shown,
+    disposables: [
+      deco,
+      new vscode.Disposable(() => { for (const t of timers.values()) clearTimeout(t); timers.clear(); }),
+      vscode.window.onDidChangeActiveTextEditor(update),
+      vscode.workspace.onDidChangeTextDocument((e) => {
+        if (!isStyleLanguage(e.document.languageId)) return;
+        const ed = vscode.window.visibleTextEditors.find((v) => v.document === e.document);
+        if (ed) schedule(ed);
+      }),
+      vscode.workspace.onDidCloseTextDocument((d) => {
+        const key = d.uri.toString();
+        const prev = timers.get(key);
+        if (prev) { clearTimeout(prev); timers.delete(key); }
+        shown.delete(key);
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('opencss.todo.keywords')) {
+          for (const ed of vscode.window.visibleTextEditors) update(ed);
+        }
+      }),
+    ],
+  };
+}
+
+export function registerProviders(workspace: Workspace, tools: ToolsController): vscode.Disposable[] {
+  const diags = vscode.languages.createDiagnosticCollection('OpenCSS');
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
+  statusBar.command = 'opencss.openSettings';
+
+  const updateStatusBar = (): void => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) {
+      statusBar.hide();
+      return;
+    }
+    const cfg = vscode.workspace.getConfiguration('opencss', ed.document.uri);
+    const target = cfg.get<string>('target', 'latest');
+    const langLabel = ed.document.languageId.toUpperCase();
+    statusBar.text = `$(symbol-color) ${langLabel} · ${workspace.fileCount} files`;
+    statusBar.tooltip = vscode.l10n.t('OpenCSS: {0} stylesheets, {1} symbols indexed (target: {2})', workspace.fileCount, workspace.index.symbolCount, target);
+    statusBar.show();
+  };
+
+  const diagExcludeCache = new Map<string, RegExp[]>();
+  const getDiagExcludes = (cfg: vscode.WorkspaceConfiguration): RegExp[] => {
+    const globs = cfg.get<string[]>('diagnostics.exclude', ['**/node_modules/**', '**/dist/**', '**/build/**', '**/*.min.css']);
+    const key = globs.join('\0');
+    let list = diagExcludeCache.get(key);
+    if (!list) {
+      list = globs.map(globToRegExp);
+      diagExcludeCache.set(key, list);
+    }
+    return list;
+  };
+
+  const computeDiagnosticsForDoc = (uri: vscode.Uri, doc: Doc): void => {
+    const cfg = vscode.workspace.getConfiguration('opencss', uri);
+    if (!cfg.get<boolean>('diagnostics.enable', true) || matchesAny(uri.fsPath, getDiagExcludes(cfg))) {
+      diags.delete(uri);
+      return;
+    }
+    const items: vscode.Diagnostic[] = [];
+
+    for (const err of doc.errors) {
+      const d = new vscode.Diagnostic(rangeOf(doc, err), err.message, vscode.DiagnosticSeverity.Error);
+      d.source = 'OpenCSS';
+      d.code = 'syntax';
+      items.push(d);
+    }
+
+    if (doc.errors.length === 0) {
+      for (const ce of compileErrors(doc.ast, doc.src)) {
+        const d = new vscode.Diagnostic(rangeOf(doc, ce), ce.message, vscode.DiagnosticSeverity.Error);
+        d.source = 'OpenCSS';
+        d.code = ce.code;
+        items.push(d);
+      }
+
+      const target = cfg.get<BaselineTarget>('target', 'latest');
+      for (const ve of versionErrors(doc.ast, target)) {
+        const d = new vscode.Diagnostic(rangeOf(doc, ve), ve.message, vscode.DiagnosticSeverity.Warning);
+        d.source = 'OpenCSS';
+        d.code = ve.code;
+        items.push(d);
+      }
+
+      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
+        problems: cfg.get<boolean>('diagnostics.problems', true),
+        severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+      });
+      for (const p of problems) {
+        const d = new vscode.Diagnostic(rangeOf(doc, p), p.message, mapSeverity(p.severity));
+        d.source = 'OpenCSS';
+        d.code = p.code;
+        if (p.code === 'deprecated-property') d.tags = [vscode.DiagnosticTag.Deprecated];
+        items.push(d);
+      }
+    }
+
+    diags.set(uri, items);
+  };
+
+  const diagTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const scheduleDiagnostics = (document: vscode.TextDocument): void => {
+    if (!isStyleLanguage(document.languageId)) return;
+    const key = document.uri.toString();
+    const prev = diagTimers.get(key);
+    if (prev) clearTimeout(prev);
+    diagTimers.set(key, setTimeout(() => {
+      diagTimers.delete(key);
+      if (!document.isClosed) computeDiagnosticsForDoc(document.uri, workspace.doc(document));
+    }, 150));
+  };
+
+  const sweepWorkspaceDiagnostics = async (): Promise<void> => {
+    const scope = vscode.workspace.getConfiguration('opencss').get<string>('diagnostics.scope', 'open');
+    const openKeys = new Set(vscode.workspace.textDocuments.filter((d) => isStyleLanguage(d.languageId)).map((d) => d.uri.toString()));
+    if (scope !== 'workspace') {
+      // Clear diagnostics for closed files when switching back to 'open' scope
+      const toDelete: vscode.Uri[] = [];
+      diags.forEach((uri) => {
+        if (!openKeys.has(uri.toString())) toDelete.push(uri);
+      });
+      for (const u of toDelete) diags.delete(u);
+      return;
+    }
+    for (const [uriStr, entry] of workspace.trackedFiles) {
+      if (openKeys.has(uriStr)) continue;
+      const text = await workspace.docTextByUri(uriStr);
+      if (text === undefined) continue;
+      computeDiagnosticsForDoc(vscode.Uri.parse(uriStr), openDoc(uriStr, text, entry.info.dialect));
+    }
+  };
+
+  let sweepTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleWorkspaceSweep = (): void => {
+    if (sweepTimer) clearTimeout(sweepTimer);
+    sweepTimer = setTimeout(() => {
+      sweepTimer = undefined;
+      void sweepWorkspaceDiagnostics();
+    }, 500);
+  };
+
+  for (const d of vscode.workspace.textDocuments) {
+    if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+  }
+  updateStatusBar();
+
+  const encodeSemanticTokens = (doc: Doc, range?: vscode.Range): vscode.SemanticTokens => {
+    const builder = new vscode.SemanticTokensBuilder(LEGEND);
+    const span = range ? { start: offsetOf(doc, range.start), end: offsetOf(doc, range.end) } : undefined;
+    for (const entry of workspace.service.semanticTokens(doc, span)) {
+      const r = rangeOf(doc, { start: entry.start, end: entry.start + entry.length });
+      if (r.start.line !== r.end.line) continue;
+      builder.push(r.start.line, r.start.character, entry.length, SEMANTIC_TOKEN_TYPES.indexOf(entry.type), entry.modifiers.reduce((acc, m) => acc | (1 << SEMANTIC_TOKEN_MODIFIERS.indexOf(m)), 0));
+    }
+    return builder.build();
+  };
+
+  const toDocumentSymbol = (doc: Doc, sym: OutlineSymbol): vscode.DocumentSymbol => {
+    const ds = new vscode.DocumentSymbol(sym.name, sym.detail, mapOutlineKind(sym.kind), rangeOf(doc, sym.span), rangeOf(doc, sym.selectionSpan));
+    ds.children = sym.children.map((c) => toDocumentSymbol(doc, c));
+    return ds;
+  };
+
+  const hoverProvider = vscode.languages.registerHoverProvider(STYLE_SELECTOR, {
+    provideHover(document, position) {
+      const doc = workspace.doc(document);
+      const rootFontSize = vscode.workspace.getConfiguration('opencss', document.uri).get<number>('rootFontSize', 16);
+      const res = workspace.service.hover(doc, offsetOf(doc, position), { rootFontSize });
+      if (!res) return undefined;
+      const md = new vscode.MarkdownString(res.markdown);
+      md.isTrusted = false;
+      return new vscode.Hover(md, rangeOf(doc, res.span));
+    },
+  });
+
+  const completionProvider = vscode.languages.registerCompletionItemProvider(
+    STYLE_SELECTOR,
+    {
+      provideCompletionItems(document, position) {
+        const doc = workspace.doc(document);
+        const items = workspace.service.complete(doc, offsetOf(doc, position));
+        return items.map((e) => {
+          const item = new vscode.CompletionItem(e.label, mapCompletionKind(e.kind));
+          if (e.detail) item.detail = e.detail;
+          if (e.documentation) item.documentation = new vscode.MarkdownString(e.documentation);
+          if (e.insertText) item.insertText = e.isSnippet ? new vscode.SnippetString(e.insertText) : e.insertText;
+          if (e.sortText) item.sortText = e.sortText;
+          return item;
+        });
+      },
+    },
+    ':', '-', '@', '$', '%', '(', ' ', "'", '"', '/',
+  );
+
+  const signatureProvider = vscode.languages.registerSignatureHelpProvider(
+    STYLE_SELECTOR,
+    {
+      provideSignatureHelp(document, position) {
+        const doc = workspace.doc(document);
+        const sig = workspace.service.signatureHelp(doc, offsetOf(doc, position));
+        if (!sig) return undefined;
+        const info = new vscode.SignatureInformation(sig.label, new vscode.MarkdownString(sig.documentation));
+        info.parameters = sig.parameters.map((p) => new vscode.ParameterInformation(p.label, p.documentation));
+        const help = new vscode.SignatureHelp();
+        help.signatures = [info];
+        help.activeSignature = 0;
+        help.activeParameter = sig.activeParameter;
+        return help;
+      },
+    },
+    '(', ',',
+  );
+
+  const definitionProvider = vscode.languages.registerDefinitionProvider(STYLE_SELECTOR, {
+    async provideDefinition(document, position) {
+      const doc = workspace.doc(document);
+      const hits = workspace.service.definition(doc, offsetOf(doc, position));
+      const out: vscode.Location[] = [];
+      for (const h of hits) {
+        const text = h.uri === doc.uri ? doc.src : await workspace.docTextByUri(h.uri);
+        if (text !== undefined) {
+          out.push(new vscode.Location(vscode.Uri.parse(h.uri), rangeOf({ src: text }, h.span)));
+        }
+      }
+      return out;
+    },
+  });
+
+  const referenceProvider = vscode.languages.registerReferenceProvider(STYLE_SELECTOR, {
+    async provideReferences(document, position) {
+      const doc = workspace.doc(document);
+      const offset = offsetOf(doc, position);
+      const target = workspace.service.targetAt(doc, offset);
+      if (!target) return [];
+      const word = target.name.startsWith('.') || target.name.startsWith('#') ? target.name.slice(1) : target.name;
+      const docs = await workspace.candidateDocs(word);
+      const hits = workspace.service.references(doc, offset, () => docs);
+      const docMap = new Map(docs.map((d) => [d.uri, d]));
+      return hits.map((h) => {
+        const d = docMap.get(h.uri) ?? doc;
+        return new vscode.Location(vscode.Uri.parse(h.uri), rangeOf(d, h.span));
+      });
+    },
+  });
+
+  const highlightProvider = vscode.languages.registerDocumentHighlightProvider(STYLE_SELECTOR, {
+    provideDocumentHighlights(document, position) {
+      const doc = workspace.doc(document);
+      return workspace.service.highlights(doc, offsetOf(doc, position))
+        .map((h) => new vscode.DocumentHighlight(rangeOf(doc, h.span), vscode.DocumentHighlightKind.Read));
+    },
+  });
+
+  const renameProvider = vscode.languages.registerRenameProvider(STYLE_SELECTOR, {
+    prepareRename(document, position) {
+      const doc = workspace.doc(document);
+      const target = workspace.service.targetAt(doc, offsetOf(doc, position));
+      if (!target) throw new Error(vscode.l10n.t('Cannot rename this CSS token.'));
+      return { range: rangeOf(doc, target.span), placeholder: target.name };
+    },
+    async provideRenameEdits(document, position, newName) {
+      const doc = workspace.doc(document);
+      const offset = offsetOf(doc, position);
+      const target = workspace.service.targetAt(doc, offset);
+      if (!target) return undefined;
+      const word = target.name.startsWith('.') || target.name.startsWith('#') ? target.name.slice(1) : target.name;
+      const docs = await workspace.candidateDocs(word);
+      const docMap = new Map(docs.map((d) => [d.uri, d]));
+      const editsByUri = workspace.service.rename(doc, offset, newName, () => docs);
+      const wsEdit = new vscode.WorkspaceEdit();
+      for (const [uriStr, list] of editsByUri) {
+        const d = docMap.get(uriStr) ?? doc;
+        const uri = vscode.Uri.parse(uriStr);
+        for (const e of list) wsEdit.replace(uri, rangeOf(d, e.span), e.newText);
+      }
+      return wsEdit;
+    },
+  });
+
+  const colorProvider = vscode.languages.registerColorProvider(STYLE_SELECTOR, {
+    provideDocumentColors(document) {
+      const doc = workspace.doc(document);
+      return workspace.service.documentColors(doc).map(
+        (c) => new vscode.ColorInformation(rangeOf(doc, c.span), new vscode.Color(c.color.r, c.color.g, c.color.b, c.color.a)),
+      );
+    },
+    provideColorPresentations(color, context) {
+      const text = context.document.getText(context.range);
+      // Do not overwrite `var(--token)` with a literal color when dragging picker on a var reference
+      if (text.startsWith('--')) return [];
+      const rgba = { r: color.red, g: color.green, b: color.blue, a: color.alpha };
+      return [
+        new vscode.ColorPresentation(formatHex(rgba)),
+        new vscode.ColorPresentation(formatRgb(rgba)),
+        new vscode.ColorPresentation(formatHsl(rgba)),
+        new vscode.ColorPresentation(formatOklch(rgba)),
+      ];
+    },
+  });
+
+  const semanticProvider = vscode.languages.registerDocumentSemanticTokensProvider(STYLE_SELECTOR, {
+    provideDocumentSemanticTokens(document) {
+      return encodeSemanticTokens(workspace.doc(document));
+    },
+  }, LEGEND);
+
+  const rangeSemanticProvider = vscode.languages.registerDocumentRangeSemanticTokensProvider(STYLE_SELECTOR, {
+    provideDocumentRangeSemanticTokens(document, range) {
+      return encodeSemanticTokens(workspace.doc(document), range);
+    },
+  }, LEGEND);
+
+  const inlayHintsProvider = vscode.languages.registerInlayHintsProvider(STYLE_SELECTOR, {
+    provideInlayHints(document, range) {
+      const doc = workspace.doc(document);
+      const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+      const hints = workspace.service.inlayHints(
+        doc,
+        { start: offsetOf(doc, range.start), end: offsetOf(doc, range.end) },
+        {
+          customPropertyValues: cfg.get<boolean>('inlayHints.customPropertyValues', true),
+          pxEquivalent: cfg.get<boolean>('inlayHints.pxEquivalent', false),
+          rootFontSize: cfg.get<number>('rootFontSize', 16),
+        },
+      );
+      return hints.map((h) => {
+        const pos = rangeOf(doc, { start: h.offset, end: h.offset }).start;
+        const item = new vscode.InlayHint(pos, h.label, vscode.InlayHintKind.Type);
+        item.paddingLeft = true;
+        if (h.tooltip) item.tooltip = h.tooltip;
+        return item;
+      });
+    },
+  });
+
+  const docSymbolProvider = vscode.languages.registerDocumentSymbolProvider(STYLE_SELECTOR, {
+    provideDocumentSymbols(document) {
+      const doc = workspace.doc(document);
+      return workspace.service.documentSymbols(doc).map((s) => toDocumentSymbol(doc, s));
+    },
+  });
+
+  const wsSymbolProvider = vscode.languages.registerWorkspaceSymbolProvider({
+    async provideWorkspaceSymbols(query) {
+      workspace.flush();
+      const syms = workspace.service.workspaceSymbols(query);
+      const out: vscode.SymbolInformation[] = [];
+      for (const s of syms) {
+        const text = await workspace.docTextByUri(s.uri);
+        const range = text !== undefined ? rangeOf({ src: text }, s.nameSpan) : new vscode.Range(0, 0, 0, 0);
+        const kind = s.kind === 'custom-property' || s.kind === 'scss-var' || s.kind === 'less-var'
+          ? vscode.SymbolKind.Variable
+          : s.kind === 'keyframes' ? vscode.SymbolKind.Event
+            : s.kind === 'scss-mixin' ? vscode.SymbolKind.Method
+              : s.kind === 'scss-function' ? vscode.SymbolKind.Function
+                : vscode.SymbolKind.Class;
+        out.push(new vscode.SymbolInformation(s.name, kind, s.context ?? '', new vscode.Location(vscode.Uri.parse(s.uri), range)));
+      }
+      return out;
+    },
+  });
+
+  interface RefCodeLens extends vscode.CodeLens {
+    _docUri?: vscode.Uri;
+    _offset?: number;
+    _targetName?: string;
+  }
+
+  const codeLensProvider = vscode.languages.registerCodeLensProvider(STYLE_SELECTOR, {
+    provideCodeLenses(document) {
+      const doc = workspace.doc(document);
+      const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+      const lenses = workspace.service.codeLenses(doc, {
+        references: cfg.get<boolean>('codeLens.references', true),
+        specificity: cfg.get<boolean>('codeLens.specificity', false),
+      });
+      const out: RefCodeLens[] = [];
+      for (const l of lenses) {
+        const r = rangeOf(doc, l.span);
+        if (l.kind === 'specificity') {
+          out.push(new vscode.CodeLens(r, { title: l.title, command: '' }));
+        } else if (l.targetName) {
+          const lens: RefCodeLens = new vscode.CodeLens(r);
+          lens._docUri = document.uri;
+          lens._offset = l.span.start;
+          lens._targetName = l.targetName;
+          out.push(lens);
+        }
+      }
+      return out;
+    },
+    async resolveCodeLens(lens: RefCodeLens) {
+      if (lens.command || !lens._docUri || lens._offset === undefined || !lens._targetName) return lens;
+      const textDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === lens._docUri!.toString());
+      if (!textDoc) return lens;
+      const doc = workspace.doc(textDoc);
+      const docs = await workspace.candidateDocs(lens._targetName);
+      const refs = workspace.service.references(doc, lens._offset, () => docs);
+      const count = Math.max(0, refs.length - 1);
+      const title = count === 1 ? vscode.l10n.t('1 reference') : vscode.l10n.t('{0} references', count);
+      const locs = refs.map((h) => {
+        const d = docs.find((x) => x.uri === h.uri) ?? doc;
+        return new vscode.Location(vscode.Uri.parse(h.uri), rangeOf(d, h.span));
+      });
+      lens.command = {
+        title,
+        command: 'editor.action.showReferences',
+        arguments: [lens._docUri, lens.range.start, locs],
+      };
+      return lens;
+    },
+  });
+
+  const resolveStyleTarget = (baseDir: string, target: string): vscode.Uri => {
+    const direct = resolve(baseDir, target);
+    if (existsSync(direct)) return vscode.Uri.file(direct);
+    const dir = dirname(direct);
+    const base = basename(direct);
+    const candidates = [
+      `${direct}.scss`,
+      resolve(dir, `_${base}.scss`),
+      `${direct}.css`,
+      `${direct}.less`,
+      resolve(direct, '_index.scss'),
+      resolve(direct, 'index.scss'),
+      resolve(direct, 'index.css'),
+    ];
+    for (const c of candidates) {
+      if (existsSync(c)) return vscode.Uri.file(c);
+    }
+    return vscode.Uri.file(direct);
+  };
+
+  const linkProvider = vscode.languages.registerDocumentLinkProvider(STYLE_SELECTOR, {
+    provideDocumentLinks(document) {
+      const doc = workspace.doc(document);
+      const baseDir = document.uri.scheme === 'file' ? dirname(document.uri.fsPath) : undefined;
+      return documentLinks(doc.ast, doc.src).map((l) => {
+        const target = /^https?:\/\//i.test(l.target)
+          ? vscode.Uri.parse(l.target)
+          : baseDir ? resolveStyleTarget(baseDir, l.target) : undefined;
+        return new vscode.DocumentLink(rangeOf(doc, l), target);
+      });
+    },
+  });
+
+  const foldingProvider = vscode.languages.registerFoldingRangeProvider(STYLE_SELECTOR, {
+    provideFoldingRanges(document) {
+      const doc = workspace.doc(document);
+      return foldingRanges(doc.ast, doc.comments, doc.src).map((f) => {
+        const r = rangeOf(doc, f);
+        const kind = f.kind === 'comment' ? vscode.FoldingRangeKind.Comment
+          : f.kind === 'imports' ? vscode.FoldingRangeKind.Imports
+            : f.kind === 'region' ? vscode.FoldingRangeKind.Region
+              : undefined;
+        return new vscode.FoldingRange(r.start.line, r.end.line, kind);
+      });
+    },
+  });
+
+  const selectionProvider = vscode.languages.registerSelectionRangeProvider(STYLE_SELECTOR, {
+    provideSelectionRanges(document, positions) {
+      const doc = workspace.doc(document);
+      return positions.map((pos) => {
+        const spans = selectionRanges(doc.ast, offsetOf(doc, pos));
+        let cur: vscode.SelectionRange | undefined;
+        for (let i = spans.length - 1; i >= 0; i--) {
+          cur = new vscode.SelectionRange(rangeOf(doc, spans[i]), cur);
+        }
+        return cur ?? new vscode.SelectionRange(new vscode.Range(pos, pos));
+      });
+    },
+  });
+
+  const codeActionProvider = vscode.languages.registerCodeActionsProvider(STYLE_SELECTOR, {
+    provideCodeActions(document, range, context) {
+      const doc = workspace.doc(document);
+      const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
+        problems: cfg.get<boolean>('diagnostics.problems', true),
+        severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+      });
+      const actions = codeActions(
+        doc,
+        { start: offsetOf(doc, range.start), end: offsetOf(doc, range.end) },
+        problems,
+        {
+          rootFontSize: cfg.get<number>('rootFontSize', 16),
+          sortOrder: cfg.get<SortOrder>('format.sortOrder', 'concentric'),
+          index: workspace.index,
+        },
+      );
+      const out = actions.map((a) => {
+        const kind = a.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix
+          : a.kind === 'source' ? vscode.CodeActionKind.Source
+            : vscode.CodeActionKind.Refactor;
+        const ca = new vscode.CodeAction(a.title, kind);
+        ca.isPreferred = a.isPreferred;
+        const edit = new vscode.WorkspaceEdit();
+        for (const e of a.edits) edit.replace(document.uri, rangeOf(doc, e.span), e.newText);
+        ca.edit = edit;
+        return ca;
+      });
+
+      // Fix All (`source.fixAll.opencss`)
+      const wantsFixAll = !context.only || context.only.intersects(vscode.CodeActionKind.SourceFixAll);
+      if (wantsFixAll) {
+        const allEdits = fixAllEdits(doc, problems);
+        if (allEdits.length > 0) {
+          const fixAll = new vscode.CodeAction(vscode.l10n.t('Fix all auto-fixable OpenCSS problems'), vscode.CodeActionKind.SourceFixAll.append('opencss'));
+          const wsEdit = new vscode.WorkspaceEdit();
+          for (const e of allEdits) wsEdit.replace(document.uri, rangeOf(doc, e.span), e.newText);
+          fixAll.edit = wsEdit;
+          out.push(fixAll);
+        }
+      }
+      return out;
+    },
+  }, {
+    providedCodeActionKinds: [
+      vscode.CodeActionKind.QuickFix,
+      vscode.CodeActionKind.Refactor,
+      vscode.CodeActionKind.SourceFixAll.append('opencss'),
+    ],
+  });
+
+  const onTypeFormatProvider = vscode.languages.registerOnTypeFormattingEditProvider(
+    STYLE_SELECTOR,
+    {
+      provideOnTypeFormattingEdits(document, position, ch, options) {
+        if (ch !== ';') return [];
+        const line = document.lineAt(position.line);
+        const trimmed = line.text.trim();
+        if (!trimmed.includes(':') || !trimmed.endsWith(';') || trimmed.includes('{') || trimmed.includes('}')) return [];
+        const formatted = formatCssRange(
+          document.getText(),
+          document.offsetAt(line.range.start),
+          document.offsetAt(line.range.end),
+          dialectForPath(document.uri.fsPath, document.languageId),
+          { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+        );
+        if (!formatted) return [];
+        const indent = line.text.slice(0, line.firstNonWhitespaceCharacterIndex);
+        const nextLine = `${indent}${formatted}`;
+        if (nextLine === line.text) return [];
+        return [vscode.TextEdit.replace(line.range, nextLine)];
+      },
+    },
+    ';',
+  );
+
+  const formatProvider = vscode.languages.registerDocumentFormattingEditProvider(STYLE_SELECTOR, {
+    async provideDocumentFormattingEdits(document, options) {
+      const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+      const engine = cfg.get<string>('format.engine', 'opencss');
+      let formatted: string | undefined;
+      if (engine === 'prettier' || engine === 'biome') {
+        formatted = await tools.formatExternal(document, engine);
+      }
+      if (formatted === undefined) {
+        formatted = formatCss(document.getText(), dialectForPath(document.uri.fsPath, document.languageId), {
+          tabSize: options.tabSize,
+          insertSpaces: options.insertSpaces,
+          newlineBetweenRules: cfg.get<boolean>('format.newlineBetweenRules', true),
+        });
+      }
+      if (!formatted || formatted === document.getText()) return [];
+      const fullRange = new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
+      return [vscode.TextEdit.replace(fullRange, formatted)];
+    },
+  });
+
+  const rangeFormatProvider = vscode.languages.registerDocumentRangeFormattingEditProvider(STYLE_SELECTOR, {
+    provideDocumentRangeFormattingEdits(document, range, options) {
+      const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+      const start = document.offsetAt(range.start);
+      const end = document.offsetAt(range.end);
+      const formatted = formatCssRange(document.getText(), start, end, dialectForPath(document.uri.fsPath, document.languageId), {
+        tabSize: options.tabSize,
+        insertSpaces: options.insertSpaces,
+        newlineBetweenRules: cfg.get<boolean>('format.newlineBetweenRules', true),
+      });
+      if (!formatted) return [];
+      return [vscode.TextEdit.replace(range, formatted)];
+    },
+  });
+
+  // Markup Adjacency Providers (HTML, JSX, TSX, Vue, Svelte, Astro, PHP)
+  const markupCompletion = vscode.languages.registerCompletionItemProvider(
+    MARKUP_SELECTOR,
+    {
+      provideCompletionItems(document, position) {
+        if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
+        const ctx = markupContextAt(document.getText(), document.offsetAt(position));
+        if (!ctx) return [];
+        workspace.flush();
+        if (ctx.kind === 'custom-property') {
+          return workspace.index.uniqueNames('custom-property').map((name) => {
+            const { primary } = workspace.index.resolveCustomProperty(name);
+            const isColor = primary?.value ? parseColor(primary.value) !== undefined : false;
+            const item = new vscode.CompletionItem(name, isColor ? vscode.CompletionItemKind.Color : vscode.CompletionItemKind.Variable);
+            item.detail = primary?.value;
+            return item;
+          });
+        }
+        return workspace.index.uniqueNames('class').map((cls) => {
+          const clean = cls.startsWith('.') ? cls.slice(1) : cls;
+          const def = workspace.index.find('class', cls)[0];
+          const item = new vscode.CompletionItem(clean, vscode.CompletionItemKind.Class);
+          item.detail = def?.context ?? 'CSS class';
+          return item;
+        });
+      },
+    },
+    '"', "'", ' ', '-',
+  );
+
+  const markupHover = vscode.languages.registerHoverProvider(MARKUP_SELECTOR, {
+    provideHover(document, position) {
+      if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return undefined;
+      const ctx = markupContextAt(document.getText(), document.offsetAt(position));
+      if (!ctx || !ctx.token) return undefined;
+      workspace.flush();
+      const range = new vscode.Range(document.positionAt(ctx.start), document.positionAt(ctx.end));
+      if (ctx.kind === 'custom-property') {
+        const { primary } = workspace.index.resolveCustomProperty(ctx.token);
+        if (!primary) return undefined;
+        return new vscode.Hover(new vscode.MarkdownString(`\`\`\`css\n${primary.name}: ${primary.value ?? ''};\n\`\`\``), range);
+      }
+      const defs = workspace.index.find('class', `.${ctx.token}`);
+      if (defs.length === 0) return undefined;
+      const blocks = defs.slice(0, 4).map((d) => {
+        const sel = d.context ?? d.name;
+        return d.preview ? `\`\`\`css\n${sel} { ${d.preview} }\n\`\`\`` : `- \`${sel}\``;
+      });
+      return new vscode.Hover(new vscode.MarkdownString(`**CSS class \`.${ctx.token}\`**\n\n${blocks.join('\n\n')}`), range);
+    },
+  });
+
+  const markupDefinition = vscode.languages.registerDefinitionProvider(MARKUP_SELECTOR, {
+    async provideDefinition(document, position) {
+      if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
+      const ctx = markupContextAt(document.getText(), document.offsetAt(position));
+      if (!ctx || !ctx.token) return [];
+      workspace.flush();
+      const defs = ctx.kind === 'custom-property'
+        ? workspace.index.find('custom-property', ctx.token)
+        : workspace.index.find('class', `.${ctx.token}`);
+      const out: vscode.Location[] = [];
+      for (const d of defs) {
+        const text = await workspace.docTextByUri(d.uri);
+        if (text !== undefined) out.push(new vscode.Location(vscode.Uri.parse(d.uri), rangeOf({ src: text }, d.nameSpan)));
+      }
+      return out;
+    },
+  });
+
+  // Commands
+  const sortCmd = vscode.commands.registerCommand('opencss.sortProperties', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const doc = workspace.doc(ed.document);
+    const order = vscode.workspace.getConfiguration('opencss', ed.document.uri).get<SortOrder>('format.sortOrder', 'concentric');
+    const edits = sortAllProperties(doc, order);
+    if (edits.length === 0) return;
+    const wsEdit = new vscode.WorkspaceEdit();
+    for (const e of edits) wsEdit.replace(ed.document.uri, rangeOf(doc, e.span), e.newText);
+    await vscode.workspace.applyEdit(wsEdit);
+  });
+
+  const convertPxRemCmd = vscode.commands.registerCommand('opencss.convertPxRem', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: vscode.l10n.t('Convert px to rem'), dir: 'px-to-rem' as const },
+        { label: vscode.l10n.t('Convert rem to px'), dir: 'rem-to-px' as const },
+      ],
+      { placeHolder: vscode.l10n.t('Choose conversion direction') },
+    );
+    if (!pick) return;
+    const doc = workspace.doc(ed.document);
+    const rootPx = vscode.workspace.getConfiguration('opencss', ed.document.uri).get<number>('rootFontSize', 16);
+    const edits = convertPxRemEdits(doc, pick.dir, rootPx);
+    if (edits.length === 0) return;
+    const wsEdit = new vscode.WorkspaceEdit();
+    for (const e of edits) wsEdit.replace(ed.document.uri, rangeOf(doc, e.span), e.newText);
+    await vscode.workspace.applyEdit(wsEdit);
+  });
+
+  const organizeImportsCmd = vscode.commands.registerCommand('opencss.organizeImports', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const doc = workspace.doc(ed.document);
+    const edits = organizeImportsEdits(doc);
+    if (edits.length === 0) return;
+    const wsEdit = new vscode.WorkspaceEdit();
+    for (const e of edits) wsEdit.replace(ed.document.uri, rangeOf(doc, e.span), e.newText);
+    await vscode.workspace.applyEdit(wsEdit);
+  });
+
+  const copySelectorCmd = vscode.commands.registerCommand('opencss.copySelector', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const doc = workspace.doc(ed.document);
+    const nodes = pathAt(doc.ast, offsetOf(doc, ed.selection.active));
+    const chain = nodes.filter((n) => n.kind === 'Rule').map((n) => n.selector);
+    if (chain.length === 0) return;
+    const resolved = resolveNestedSelector(chain);
+    await vscode.env.clipboard.writeText(resolved);
+    void vscode.window.setStatusBarMessage(vscode.l10n.t('Copied selector: {0}', resolved), 2500);
+  });
+
+  const showDepsCmd = vscode.commands.registerCommand('opencss.showDependencies', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const doc = workspace.doc(ed.document);
+    if (doc.info.imports.length === 0) {
+      void vscode.window.showInformationMessage(vscode.l10n.t('No stylesheet dependencies found in this file.'));
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      doc.info.imports.map((imp) => ({ label: imp.target, description: `@${imp.kind}`, imp })),
+      { placeHolder: vscode.l10n.t('Dependencies of this stylesheet') },
+    );
+    if (picked && ed.document.uri.scheme === 'file') {
+      const targetUri = vscode.Uri.file(resolve(dirname(ed.document.uri.fsPath), picked.imp.target));
+      await vscode.window.showTextDocument(targetUri);
+    }
+  });
+
+  const showDependantsCmd = vscode.commands.registerCommand('opencss.showDependants', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    workspace.flush();
+    const deps = workspace.index.dependants(ed.document.uri.toString());
+    if (deps.length === 0) {
+      void vscode.window.showInformationMessage(vscode.l10n.t('No stylesheets import this file.'));
+      return;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(ed.document.uri)?.uri.fsPath;
+    const picked = await vscode.window.showQuickPick(
+      deps.map((d) => {
+        const fsPath = vscode.Uri.parse(d.uri).fsPath;
+        return { label: folder ? relative(folder, fsPath) : fsPath, description: `@${d.imp.kind}`, uri: d.uri };
+      }),
+      { placeHolder: vscode.l10n.t('Stylesheets importing this file') },
+    );
+    if (picked) {
+      await vscode.window.showTextDocument(vscode.Uri.parse(picked.uri));
+    }
+  });
+
+  const formatFilesCmd = vscode.commands.registerCommand('opencss.formatFiles', async (targetUri?: vscode.Uri) => {
+    const folder = targetUri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!folder) return;
+    const pattern = new vscode.RelativePattern(folder, '**/*.{css,scss,less,pcss}');
+    const uris = await vscode.workspace.findFiles(pattern, '**/node_modules/**');
+    let count = 0;
+    for (const uri of uris) {
+      if (workspace.excluded(uri)) continue;
+      const src = await readFile(uri.fsPath, 'utf8').catch(() => undefined);
+      if (src === undefined) continue;
+      const formatted = formatCss(src, dialectForPath(uri.fsPath));
+      if (formatted && formatted !== src) {
+        await writeFile(uri.fsPath, formatted, 'utf8');
+        count++;
+      }
+    }
+    void vscode.window.showInformationMessage(vscode.l10n.t('Formatted {0} stylesheet(s).', count));
+  });
+
+  return [
+    diags,
+    statusBar,
+    new vscode.Disposable(() => {
+      if (sweepTimer) clearTimeout(sweepTimer);
+      for (const t of diagTimers.values()) clearTimeout(t);
+      diagTimers.clear();
+    }),
+    hoverProvider,
+    completionProvider,
+    signatureProvider,
+    definitionProvider,
+    referenceProvider,
+    highlightProvider,
+    renameProvider,
+    colorProvider,
+    semanticProvider,
+    rangeSemanticProvider,
+    inlayHintsProvider,
+    docSymbolProvider,
+    wsSymbolProvider,
+    codeLensProvider,
+    linkProvider,
+    foldingProvider,
+    selectionProvider,
+    codeActionProvider,
+    onTypeFormatProvider,
+    formatProvider,
+    rangeFormatProvider,
+    markupCompletion,
+    markupHover,
+    markupDefinition,
+    sortCmd,
+    convertPxRemCmd,
+    organizeImportsCmd,
+    copySelectorCmd,
+    showDepsCmd,
+    showDependantsCmd,
+    formatFilesCmd,
+    vscode.window.onDidChangeActiveTextEditor(() => updateStatusBar()),
+    workspace.onDidChange(() => {
+      updateStatusBar();
+      for (const d of vscode.workspace.textDocuments) {
+        if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+      }
+      scheduleWorkspaceSweep();
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('opencss.diagnostics') || e.affectsConfiguration('opencss.target')) {
+        for (const d of vscode.workspace.textDocuments) {
+          if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+        }
+        scheduleWorkspaceSweep();
+      }
+    }),
+    vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
+    vscode.workspace.onDidOpenTextDocument((d) => {
+      if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+    }),
+    vscode.workspace.onDidCloseTextDocument((d) => {
+      const prev = diagTimers.get(d.uri.toString());
+      if (prev) { clearTimeout(prev); diagTimers.delete(d.uri.toString()); }
+      const scope = vscode.workspace.getConfiguration('opencss', d.uri).get<string>('diagnostics.scope', 'open');
+      if (scope !== 'workspace') diags.delete(d.uri);
+    }),
+  ];
+}

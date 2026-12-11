@@ -1,0 +1,11 @@
+# Exclude everything, then allow what ships.
+**
+!out/extension.js
+!snippets/**
+!assets/**
+!package.json
+!package.nls*.json
+!l10n/**
+!README.md
+!CHANGELOG.md
+!LICENSE

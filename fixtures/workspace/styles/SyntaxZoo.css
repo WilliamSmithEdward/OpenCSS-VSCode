@@ -1,0 +1,51 @@
+/* SyntaxZoo.css: must parse with zero syntax errors. */
+@charset "UTF-8";
+@layer base, layout, components, utilities;
+
+@import url("./tokens.css") layer(base) supports(display: grid) (width >= 40rem);
+
+@property --progress {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@scope (.panel) to (.panel-slot) {
+  :scope {
+    display: grid;
+    grid-template-columns: subgrid;
+    color: light-dark(#111827, #f9fafb);
+    background-color: color-mix(in oklch, oklch(0.55 0.22 262) 80%, transparent);
+  }
+}
+
+.sm\:grid-cols-2,
+.hover\:bg-blue-500\/50,
+.w-1\/2 {
+  width: 50%;
+}
+
+:is(h1, h2):not(.muted):where(.prose *) {
+  text-wrap: balance;
+  margin-block: 1rem;
+}
+
+.dialog[open] {
+  transition: opacity 200ms ease, display 200ms allow-discrete;
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  &::backdrop {
+    backdrop-filter: blur(4px);
+  }
+}
+
+@media (40rem <= width <= 80rem) and (prefers-reduced-motion: no-preference) {
+  .hero:has(> img) {
+    aspect-ratio: 16 / 9;
+    padding: calc(1rem + 2vw);
+  }
+}

@@ -1,0 +1,217 @@
+{
+  "Cascade Layer": {
+    "prefix": "@layer",
+    "body": ["@layer ${1:components} {", "\t$0", "}"],
+    "description": "Declare a CSS cascade @layer block"
+  },
+  "Container Query": {
+    "prefix": "@container",
+    "body": ["@container ${1:card} (inline-size >= ${2:40rem}) {", "\t$0", "}"],
+    "description": "Modern @container query with range syntax"
+  },
+  "Scope Rule": {
+    "prefix": "@scope",
+    "body": ["@scope (.${1:card}) to (.${2:card-slot}) {", "\t$0", "}"],
+    "description": "Scoped CSS rule with lower boundary"
+  },
+  "Registered Custom Property": {
+    "prefix": "@property",
+    "body": [
+      "@property --${1:accent} {",
+      "\tsyntax: '<${2:color}>';",
+      "\tinherits: ${3|true,false|};",
+      "\tinitial-value: ${4:#264de4};",
+      "}"
+    ],
+    "description": "Register a typed CSS custom property with @property"
+  },
+  "Starting Style": {
+    "prefix": "@starting-style",
+    "body": ["@starting-style {", "\t${1:opacity: 0;}", "\t$0", "}"],
+    "description": "Entry transition starting styles"
+  },
+  "Keyframes": {
+    "prefix": "@keyframes",
+    "body": [
+      "@keyframes ${1:fade-in} {",
+      "\tfrom {",
+      "\t\t${2:opacity: 0;}",
+      "\t}",
+      "\tto {",
+      "\t\t${3:opacity: 1;}",
+      "\t}",
+      "}"
+    ],
+    "description": "Define CSS @keyframes animation"
+  },
+  "Media Range Query": {
+    "prefix": "@media",
+    "body": ["@media (width >= ${1:48rem}) {", "\t$0", "}"],
+    "description": "Modern @media query using range syntax"
+  },
+  "Prefers Color Scheme": {
+    "prefix": "dark",
+    "body": ["@media (prefers-color-scheme: ${1|dark,light|}) {", "\t$0", "}"],
+    "description": "Color scheme media query"
+  },
+  "Prefers Reduced Motion": {
+    "prefix": "reduced-motion",
+    "body": [
+      "@media (prefers-reduced-motion: reduce) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Accessibility reduced-motion media query"
+  },
+  "Supports Query": {
+    "prefix": "@supports",
+    "body": ["@supports (${1:selector(:has(*))}) {", "\t$0", "}"],
+    "description": "Feature query with @supports"
+  },
+  "Font Face": {
+    "prefix": "@font-face",
+    "body": [
+      "@font-face {",
+      "\tfont-family: '${1:Inter}';",
+      "\tsrc: url('${2:./fonts/inter.woff2}') format('woff2');",
+      "\tfont-weight: ${3:100 900};",
+      "\tfont-display: ${4|swap,optional,fallback,block|};",
+      "}"
+    ],
+    "description": "Variable @font-face declaration"
+  },
+  "Flex Center": {
+    "prefix": "flex-center",
+    "body": [
+      "display: flex;",
+      "align-items: center;",
+      "justify-content: center;"
+    ],
+    "description": "Center children with Flexbox"
+  },
+  "Grid Center": {
+    "prefix": "grid-center",
+    "body": [
+      "display: grid;",
+      "place-items: center;"
+    ],
+    "description": "Center children with CSS Grid"
+  },
+  "Responsive Auto-Fit Grid": {
+    "prefix": "grid-auto-fit",
+    "body": [
+      "display: grid;",
+      "grid-template-columns: repeat(auto-fit, minmax(min(${1:16rem}, 100%), 1fr));",
+      "gap: ${2:1rem};"
+    ],
+    "description": "Responsive intrinsic CSS Grid without media queries"
+  },
+  "Fluid Clamp": {
+    "prefix": "clamp-fluid",
+    "body": ["clamp(${1:1rem}, ${2:2vw + 0.5rem}, ${3:2rem})"],
+    "description": "Fluid responsive sizing with clamp()"
+  },
+  "Color Mix": {
+    "prefix": "color-mix",
+    "body": ["color-mix(in ${1|oklch,srgb,oklab|}, ${2:var(--accent)} ${3:80%}, ${4:transparent})"],
+    "description": "Mix colors in OKLCH or sRGB with color-mix()"
+  },
+  "Light Dark Color": {
+    "prefix": "light-dark",
+    "body": ["light-dark(${1:#111827}, ${2:#f9fafb})"],
+    "description": "Adaptive light/dark color function"
+  },
+  "Visually Hidden (Screen Reader Only)": {
+    "prefix": "sr-only",
+    "body": [
+      "position: absolute;",
+      "width: 1px;",
+      "height: 1px;",
+      "padding: 0;",
+      "margin: -1px;",
+      "overflow: hidden;",
+      "clip-path: inset(50%);",
+      "white-space: nowrap;",
+      "border: 0;"
+    ],
+    "description": "Accessible visually hidden utility styles"
+  },
+  "Truncate Text": {
+    "prefix": "truncate",
+    "body": [
+      "overflow: hidden;",
+      "text-overflow: ellipsis;",
+      "white-space: nowrap;"
+    ],
+    "description": "Single-line text ellipsis truncation"
+  },
+  "Line Clamp": {
+    "prefix": "line-clamp",
+    "body": [
+      "display: -webkit-box;",
+      "-webkit-box-orient: vertical;",
+      "-webkit-line-clamp: ${1:3};",
+      "overflow: hidden;"
+    ],
+    "description": "Multi-line text truncation"
+  },
+  "Modern CSS Reset": {
+    "prefix": "reset-modern",
+    "body": [
+      "*,",
+      "*::before,",
+      "*::after {",
+      "\tbox-sizing: border-box;",
+      "}",
+      "",
+      "body {",
+      "\tmargin: 0;",
+      "\tline-height: 1.5;",
+      "\t-webkit-font-smoothing: antialiased;",
+      "}",
+      "",
+      "img, picture, video, canvas, svg {",
+      "\tdisplay: block;",
+      "\tmax-width: 100%;",
+      "}"
+    ],
+    "description": "Minimal modern CSS reset"
+  },
+  "Custom Properties Root": {
+    "prefix": ":root",
+    "body": [
+      ":root {",
+      "\t--${1:color-primary}: ${2:oklch(0.55 0.22 262)};",
+      "\t$0",
+      "}"
+    ],
+    "description": "Root custom properties block"
+  },
+  "Tailwind v4 Theme Block": {
+    "prefix": "@theme",
+    "body": [
+      "@theme {",
+      "\t--color-${1:brand}: ${2:oklch(0.55 0.22 262)};",
+      "\t$0",
+      "}"
+    ],
+    "description": "Tailwind CSS v4 @theme design tokens block"
+  },
+  "SCSS Mixin": {
+    "prefix": "@mixin",
+    "body": [
+      "@mixin ${1:respond-to}(${2:\\$breakpoint}) {",
+      "\t@content;",
+      "}"
+    ],
+    "description": "Define an SCSS @mixin"
+  },
+  "CSS Container Definition": {
+    "prefix": "container-type",
+    "body": [
+      "container-type: ${1|inline-size,size,normal|};",
+      "container-name: ${2:card};"
+    ],
+    "description": "Declare a named CSS containment context"
+  }
+}

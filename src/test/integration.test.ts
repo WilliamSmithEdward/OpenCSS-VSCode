@@ -1,0 +1,96 @@
+import * as assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as vscode from 'vscode';
+import type { OpenCssApi } from '../extension';
+
+suite('OpenCSS VS Code integration', () => {
+  let api: OpenCssApi;
+
+  suiteSetup(async () => {
+    const ext = vscode.extensions.getExtension<OpenCssApi>('WilliamSmithE.opencss');
+    assert.ok(ext, 'OpenCSS extension should be loaded');
+    api = await ext.activate();
+    await api.ready();
+  });
+
+  test('indexes CSS, SCSS, and Less workspace stylesheets and symbols', () => {
+    const stats = api.stats();
+    assert.ok(stats.files >= 4, `Expected at least 4 indexed stylesheets, got ${stats.files}`);
+    assert.ok(stats.symbols >= 10, `Expected at least 10 indexed symbols, got ${stats.symbols}`);
+  });
+
+  test('provides hover, definition, completion, signature help, colors, outline, rename, and TODOs on components.css', async () => {
+    const files = await vscode.workspace.findFiles('**/components.css');
+    assert.strictEqual(files.length, 1);
+    const doc = await vscode.workspace.openTextDocument(files[0]);
+    await vscode.window.showTextDocument(doc);
+    const text = doc.getText();
+
+    // Hover & Go to Definition on var(--brand-primary)
+    const varIdx = text.indexOf('--brand-primary');
+    assert.ok(varIdx > 0);
+    const varPos = doc.positionAt(varIdx + 3);
+
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, varPos);
+    assert.ok(hovers && hovers.length > 0, 'Hover should resolve --brand-primary');
+    const hoverMd = hovers[0].contents.map((c) => (typeof c === 'string' ? c : c.value)).join('\n');
+    assert.ok(hoverMd.includes('oklch(0.55 0.22 262)'), `Expected OKLCH value in hover, got: ${hoverMd}`);
+
+    const defs = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeDefinitionProvider', doc.uri, varPos);
+    assert.ok(defs && defs.length > 0, 'Definition should navigate to tokens.css');
+    assert.ok(defs[0].uri.fsPath.endsWith('tokens.css'));
+
+    // Color provider picks up resolved var(--brand-primary)
+    const colors = await vscode.commands.executeCommand<vscode.ColorInformation[]>('vscode.executeDocumentColorProvider', doc.uri);
+    assert.ok(colors && colors.length > 0, 'Color provider should return resolved color swatches');
+
+    // Signature help inside clamp()
+    const clampPos = doc.positionAt(text.indexOf('2vw') + 1);
+    const sig = await vscode.commands.executeCommand<vscode.SignatureHelp>('vscode.executeSignatureHelpProvider', doc.uri, clampPos);
+    assert.ok(sig && sig.signatures.length > 0, 'Signature help should activate inside clamp()');
+
+    // Outline, Workspace Symbols, Folding, Semantic Tokens, TODOs, Rename
+    const outline = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider', doc.uri);
+    assert.ok(outline && outline.length > 0, 'Outline should list rules and at-rules');
+
+    const wsSyms = await vscode.commands.executeCommand<vscode.SymbolInformation[]>('vscode.executeWorkspaceSymbolProvider', 'brand');
+    assert.ok(wsSyms && wsSyms.some((s) => s.name === '--brand-primary'), 'Workspace symbols should find --brand-primary');
+
+    const folds = await vscode.commands.executeCommand<vscode.FoldingRange[]>('vscode.executeFoldingRangeProvider', doc.uri);
+    assert.ok(folds && folds.length > 0, 'Folding ranges should be provided');
+
+    const tokens = await vscode.commands.executeCommand<vscode.SemanticTokens>('vscode.provideDocumentSemanticTokens', doc.uri);
+    assert.ok(tokens && tokens.data.length > 0, 'Semantic tokens should be provided');
+
+    const todos = api.todos(doc.uri);
+    assert.ok(todos.length >= 1, 'TODO comment should be highlighted');
+
+    const edits = await vscode.commands.executeCommand<vscode.WorkspaceEdit>('vscode.executeDocumentRenameProvider', doc.uri, varPos, '--accent-primary');
+    assert.ok(edits && edits.size > 0, 'Rename should produce cross-file workspace edits');
+  });
+
+  test('provides HTML markup adjacency hover and definition to stylesheets', async () => {
+    const files = await vscode.workspace.findFiles('**/index.html');
+    assert.strictEqual(files.length, 1);
+    const doc = await vscode.workspace.openTextDocument(files[0]);
+    const text = doc.getText();
+    const clsPos = doc.positionAt(text.indexOf('card-title') + 2);
+    const defs = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeDefinitionProvider', doc.uri, clsPos);
+    assert.ok(defs && defs.some((d) => d.uri.fsPath.endsWith('components.css')), 'HTML class should jump to components.css');
+  });
+
+  test('opens native-themed OpenCSS Settings webview', async () => {
+    await vscode.commands.executeCommand('opencss.openSettings');
+    assert.strictEqual(api.settingsOpen(), true);
+  });
+
+  test('has no unresolved %key% placeholders in package.json', () => {
+    const root = join(__dirname, '../..');
+    const pkg = readFileSync(join(root, 'package.json'), 'utf8');
+    const nls = JSON.parse(readFileSync(join(root, 'package.nls.json'), 'utf8')) as Record<string, string>;
+    for (const m of pkg.matchAll(/"%([^%]+)%"/g)) {
+      assert.ok(m[1] in nls, `Missing package.nls.json entry for %${m[1]}%`);
+    }
+  });
+});

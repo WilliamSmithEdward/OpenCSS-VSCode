@@ -1,0 +1,30 @@
+@import './tokens.css';
+
+/* TODO: refine card elevation tokens */
+@layer components {
+  .card {
+    container-type: inline-size;
+    container-name: card-box;
+    padding: var(--space-md);
+    background-color: var(--surface-bg);
+    color: var(--text-main);
+    animation: fade-in 200ms ease;
+
+    &:hover {
+      border-color: var(--brand-primary);
+    }
+
+    & .card-title {
+      font-size: clamp(1.125rem, 2vw, 1.5rem);
+      color: var(--brand-primary);
+    }
+  }
+}
+
+@container card-box (inline-size >= 30rem) {
+  .card {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    gap: 1rem;
+  }
+}

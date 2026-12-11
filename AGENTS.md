@@ -1,0 +1,108 @@
+# Notes for agents
+
+OpenCSS is a VS Code extension for CSS, SCSS, Less, CSS Modules, PostCSS, and
+Tailwind CSS as general styling languages, MIT licensed, with zero third-party
+runtime dependencies.
+
+## Rules that do not bend
+
+- **Never name another CSS extension**, in code, comments, commits, docs or
+  the marketplace listing. Their features are fair to study; their names,
+  source and documentation text do not appear here.
+- **No third-party code at run time.** The lexer, parser, specificity engine,
+  color math, spec database, analyzer, formatter, and cross-file resolver are
+  built for this project. Build and test tooling is exempt.
+- **More code is a liability.** Add a mechanism once and drive it from data:
+  the AST walker is generic (`eachChild`, `children`, `walk`, `pathAt`), every
+  lookup goes through `Service`, and tools/launchpad/settings are table-driven.
+- **Say nothing rather than guess.** An unresolved token gets no hover, no
+  definition and no diagnostic. A false warning is worse than a missing one.
+- **Speed has budgets.** Interactive operations: <16 ms p99 (<100 ms max).
+  File-wide operations: <50 ms p99 (<1 s max). Cold indexing: >20 MB/s.
+  1 to 2 MB generated file end-to-end: <1 s. No walk may be quadratic in file length.
+- **Confirm a package exists before adding it**, and pin it exactly.
+
+## Commands
+
+    npm run check             type check, build, l10n check, unit tests (the gate)
+    npm test                  unit tests only (vitest, src/core/*.test.ts)
+    npm run test:integration  builds, then drives a real VS Code
+    npm run l10n              rewrites l10n/bundle.l10n.json from src/
+
+## Layout
+
+    src/core/       pure engine: no `vscode` import, character offsets in and out
+      lexer.ts      CSS / SCSS / Less / PostCSS tokenizer
+      ast.ts        node types and generic walkers (`eachChild`, `children`, `walk`, `pathAt`)
+      parser.ts     tolerant recursive-descent parser for CSS, SCSS, Less, PostCSS, Tailwind
+      data.ts       built-in W3C/MDN CSS properties, values, pseudo-classes, at-rules, functions, colors, units, Baseline data
+      color.ts      CSS Color 4 parser, converter (Hex/RGB/HSL/HWB/Lab/LCH/OKLab/OKLCH), WCAG 2.1 contrast ratio
+      specificity.ts CSS Selectors Level 4 specificity calculator (handles :is/:where/:not/:has and nested &)
+      symbols.ts    per-file declarations (custom properties, classes, IDs, keyframes, layers, containers, SCSS/Less symbols, imports)
+      index.ts      workspace symbol index + cross-file resolver
+      words.ts      per-file 256-bit Bloom filter for O(1) cross-file reference skipping
+      glob.ts       exclude glob matcher
+      compile.ts    post-parse structural checks (calc spacing, @property descriptors, malformed syntax)
+      versions.ts   Baseline / target compatibility checks
+      checks.ts     conservative semantic diagnostics with ignore comments and per-rule severity overrides
+      service.ts    completion, hover, signature help, semantic tokens, inlay hints, definition, references, rename, outline, codelens
+      actions.ts    quick fixes & refactorings (sort properties, px<->rem, color convert, extract/inline var, shorthand/longhand, fix typos)
+      format.ts     token-verified CSS/SCSS/Less whitespace formatter
+      ranges.ts     folding ranges, selection ranges, document links (@import, @use, @forward, url(), composes)
+      markup.ts     cross-file HTML/JSX/TSX/Vue/Svelte/Astro class & custom-property extractor
+      move.ts       @import / @use / @forward path updates on file rename/move
+      tools.ts      Stylelint, Prettier, Biome, Lightning CSS output parsers
+    src/workspace.ts   keeps the index in step with stylesheets, open editors, and markup files
+    src/providers.ts   thin adapters from VS Code providers (including ColorProvider) to the core service
+    src/tokens.ts      Design Tokens & Stylesheet Explorer tree view in the Activity Bar
+    src/launchpad.ts   OpenCSS Launchpad sidebar tree view and commands
+    src/settings.ts    schema-driven, native-themed OpenCSS Settings webview
+    src/tools.ts       external Stylelint / Prettier / Biome / Lightning CSS runners (trusted workspaces only)
+    src/move.ts        file move/rename import path updater
+    src/extension.ts   activation and typed testability API
+    src/test/          VS Code host integration suite
+    fixtures/workspace project the integration suite opens (includes SyntaxZoo.css)
+
+## Releasing
+
+1. `npm run check` and `npm run test:integration`, both green.
+2. Bump the version in package.json and turn the CHANGELOG's Unreleased
+   section into a `## X.Y.Z` section: Publish takes the release notes from it
+   and fails without one. Merge that to `main`.
+3. Tag the merged commit `vX.Y.Z` and push the tag. Publish builds the VSIX in
+   CI, scans it, signs its provenance and creates the GitHub release.
+4. Publish the VSIX from the release to the Marketplace by hand, with
+   `--packagePath`. Never publish a local build.
+
+<!-- repo-standards:begin. Copied from WilliamSmithEdward/repo-standards, templates/agents/AGENTS-block.md. Change it there; the weekly rescan fails a copy that differs. -->
+## Releases, CI and security
+
+These rules are the same in every WilliamSmithEdward repository.
+
+- **How a release happens here:** pushing a `vX.Y.Z` tag runs Publish, which builds the release files in CI and creates the GitHub release with them, their signed provenance and the security reports. Any other step, such as a marketplace upload, is described elsewhere in this file.
+- **Starting a workflow by hand never releases anything.** Publish and every
+  release report are dry runs when started with `gh workflow run` or the Run
+  workflow button. They build, scan and assemble the release files exactly
+  as a release would, and upload them as the `release-preview` artifact
+  instead. Run one after changing anything on the release path:
+  `gh workflow run <file> --ref main`, then
+  `gh run download <run-id> -n release-preview`.
+- **Do not create, publish, edit or delete a release or a `v*` tag** unless
+  the owner asks for it. A `v*` tag cannot be moved or deleted once pushed.
+- **Every change to `main` goes through a pull request** that passes CI
+  passed, Security passed and Malware scan passed. No one can push to `main`
+  directly or skip the checks, admins included. Push a branch, open a pull
+  request, and let it merge itself: `gh pr merge --auto --squash <number>`.
+- **Pins.** Actions by full commit SHA with the version as a comment. Images
+  by digest, in `.github/security/<tool>/Dockerfile`. Python tools from the
+  hash-locked `.github/requirements/<purpose>.txt`, compiled from the `.in`
+  beside it with
+  `uv pip compile <purpose>.in --universal --generate-hashes --python-version 3.12 -o <purpose>.txt`.
+  Runners are named releases, never `-latest`.
+- **Updates merge themselves.** Dependabot and the Update YARA rules workflow
+  open pull requests that merge once the three checks pass, except a
+  third-party major version, which waits for the owner. Leave them alone
+  unless asked.
+- **A scanner finding is fixed or accepted with a written reason** in the
+  repository's accepted list. Never silence a scanner without one.
+<!-- repo-standards:end -->

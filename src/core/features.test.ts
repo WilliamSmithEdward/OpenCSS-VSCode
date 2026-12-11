@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties } from './actions';
+import { checkDoc } from './checks';
+import { contrastRatio, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
+import { compileErrors } from './compile';
+import { formatCss } from './format';
+import { Index } from './index';
+import { markupContextAt } from './markup';
+import { computeMoveEdits } from './move';
+import { documentLinks, foldingRanges } from './ranges';
+import { openDoc } from './service';
+import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
+import { parseStylelintJson } from './tools';
+import { versionErrors } from './versions';
+import { mayMention, wordFilter } from './words';
+
+describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencies', () => {
+  it('parses and converts colors across Hex, RGB, HSL, OKLCH and computes WCAG contrast', () => {
+    const c = parseColor('#264de4')!;
+    expect(formatHex(c)).toBe('#264de4');
+    expect(formatRgb(c)).toBe('rgb(38 77 228)');
+    expect(formatHsl(c)).toMatch(/^hsl\(228 /);
+    expect(formatOklch(c)).toMatch(/^oklch\(/);
+
+    const black = parseColor('#000000')!;
+    const white = parseColor('#ffffff')!;
+    expect(contrastRatio(black, white)).toBeCloseTo(21, 1);
+    expect(wcagRating(21)).toBe('AAA');
+    expect(wcagRating(2.1)).toBe('Fail');
+
+    // CSS Color 4 lab(), lch(), color-mix(), and color(display-p3 ...)
+    expect(parseColor('lab(50% 40 59.5)')).toBeDefined();
+    expect(parseColor('lch(52.2% 72.2 50)')).toBeDefined();
+    expect(parseColor('color(display-p3 0.2 0.4 0.9)')).toBeDefined();
+    const mixed = parseColor('color-mix(in srgb, #ff0000 50%, #0000ff 50%)');
+    expect(mixed).toBeDefined();
+    expect(mixed!.r).toBeCloseTo(0.5, 2);
+    expect(mixed!.b).toBeCloseTo(0.5, 2);
+  });
+
+  it('calculates Selectors Level 4 specificity accurately', () => {
+    expect(formatSpecificity(computeSelectorSpecificity('#nav .item:hover > a::before'))).toBe('(1, 2, 2)');
+    expect(formatSpecificity(computeSelectorSpecificity(':where(#id .cls)'))).toBe('(0, 0, 0)');
+    expect(formatSpecificity(computeSelectorSpecificity(':is(.a, #b, span)'))).toBe('(1, 0, 0)');
+    expect(formatSpecificity(computeSelectorSpecificity('li:nth-child(2n of .featured)'))).toBe('(0, 2, 1)');
+    expect(resolveNestedSelector(['.card', '&:hover', '.title'])).toBe('.card:hover .title');
+  });
+
+  it('detects structural, Baseline, and semantic diagnostics and respects ignore comments', () => {
+    const index = new Index();
+    const src = `
+@property --bad {
+  syntax: '<color>';
+}
+@starting-style {
+  .a { opacity: 0; }
+}
+.box {
+  colr: red;
+  margin-top: 8px;
+  margin: 0px;
+  /* opencss-ignore-next-line unknown-property */
+  not-a-prop: 1;
+  color: #bbbbbb;
+  background-color: #ffffff;
+}
+.empty {}
+`;
+    const doc = openDoc('file:///test.css', src);
+    index.set(doc.info);
+
+    const comp = compileErrors(doc.ast, doc.src);
+    expect(comp.some((e) => e.code === 'invalid-at-property')).toBe(true);
+
+    const ver = versionErrors(doc.ast, 'widely-available');
+    expect(ver.some((v) => v.message.includes('@starting-style'))).toBe(true);
+
+    const probs = checkDoc(doc.ast, doc.src, doc.comments, index);
+    expect(probs.some((p) => p.code === 'unknown-property' && p.suggestion === 'color')).toBe(true);
+    expect(probs.some((p) => p.code === 'shorthand-override')).toBe(true);
+    expect(probs.some((p) => p.code === 'zero-unit')).toBe(true);
+    expect(probs.some((p) => p.code === 'empty-ruleset')).toBe(true);
+    expect(probs.some((p) => p.code === 'low-contrast')).toBe(true);
+    // Ignored line must not be reported
+    expect(probs.some((p) => p.message.includes('not-a-prop'))).toBe(false);
+  });
+
+  it('provides quick fixes, property sorting, px/rem conversion, and import organizing', () => {
+    const src = `@import './z.css';\n@import './a.css';\n.card {\n  color: #264de4;\n  display: flex;\n  padding: 16px;\n}\n`;
+    const doc = openDoc('file:///a.css', src);
+    const sortEdits = sortAllProperties(doc, 'concentric');
+    expect(sortEdits).toHaveLength(1);
+    expect(sortEdits[0].newText.indexOf('display: flex;')).toBeLessThan(sortEdits[0].newText.indexOf('color: #264de4;'));
+
+    const remEdits = convertPxRemEdits(doc, 'px-to-rem', 16);
+    expect(remEdits).toHaveLength(1);
+    expect(remEdits[0].newText).toBe('1rem');
+
+    const impEdits = organizeImportsEdits(doc);
+    expect(impEdits).toHaveLength(1);
+    expect(impEdits[0].newText.startsWith("@import './a.css'")).toBe(true);
+
+    const colorOffset = src.indexOf('#264de4') + 1;
+    const acts = codeActions(doc, { start: colorOffset, end: colorOffset }, []);
+    expect(acts.some((a) => a.title.includes('OKLCH'))).toBe(true);
+    expect(acts.some((a) => a.title.includes('Extract'))).toBe(true);
+  });
+
+  it('formats CSS with strict token-stream verification including minified declarations', () => {
+    const messy = '.card{color:red;display:flex;&:hover{opacity:0.8;}}';
+    const formatted = formatCss(messy, 'css', { tabSize: 2, insertSpaces: true });
+    expect(formatted).toBeDefined();
+    expect(formatted).toContain('\n  color: red;');
+    expect(formatted).toContain('\n  display: flex;');
+    expect(formatted).toContain('\n  &:hover {\n');
+  });
+
+  it('combines all 4 box longhands, expands shorthands, inlines unique vars, and runs Fix All', () => {
+    const src = `:root { --pad: 12px; }\n.box {\n  margin-top: 8px;\n  margin-right: 16px;\n  margin-bottom: 8px;\n  margin-left: 16px;\n  padding: 1rem 2rem;\n  gap: var(--pad);\n  colr: 0px;\n}\n`;
+    const index = new Index();
+    const doc = openDoc('file:///box.css', src);
+    index.set(doc.info);
+
+    // Combine margin-* produces 4 edits (1 replace + 3 deletes)
+    const mOff = src.indexOf('margin-top') + 2;
+    const mActs = codeActions(doc, { start: mOff, end: mOff }, [], { index });
+    const combine = mActs.find((a) => a.title.includes('Combine margin-*'));
+    expect(combine?.edits).toHaveLength(4);
+    expect(combine?.edits[0].newText).toBe('margin: 8px 16px;');
+
+    // Expand padding shorthand
+    const pOff = src.indexOf('padding: 1rem') + 2;
+    const pActs = codeActions(doc, { start: pOff, end: pOff }, [], { index });
+    const expand = pActs.find((a) => a.title.includes("Expand 'padding'"));
+    expect(expand?.edits[0].newText).toContain('padding-top: 1rem;');
+    expect(expand?.edits[0].newText).toContain('padding-right: 2rem;');
+
+    // Inline unique var(--pad)
+    const vOff = src.indexOf('var(--pad)') + 2;
+    const vActs = codeActions(doc, { start: vOff, end: vOff }, [], { index });
+    const inlineVar = vActs.find((a) => a.title.includes("Inline '--pad'"));
+    expect(inlineVar?.edits[0].newText).toBe('12px');
+
+    // Fix All
+    const probs = checkDoc(doc.ast, doc.src, doc.comments, index);
+    const allFixes = fixAllEdits(doc, probs);
+    expect(allFixes.some((e) => e.newText === 'color')).toBe(true);
+    expect(allFixes.some((e) => e.newText === '0')).toBe(true);
+  });
+
+  it('extracts markup class and var() contexts, document links, folds, move edits, and Stylelint JSON', () => {
+    const html = '<div class="card hero" style="color: var(--brand-primary)"></div>';
+    expect(markupContextAt(html, html.indexOf('hero') + 1)).toMatchObject({ kind: 'class', token: 'hero' });
+    expect(markupContextAt(html, html.indexOf('--brand') + 2)).toMatchObject({ kind: 'custom-property', token: '--brand-primary' });
+    const jsx = "<Button className={'btn-primary'} />";
+    expect(markupContextAt(jsx, jsx.indexOf('btn-primary') + 2)).toMatchObject({ kind: 'class', token: 'btn-primary' });
+
+    // calc() missing whitespace around '-' operator + 1-click quick fix
+    const badCalc = openDoc('file:///calc.css', '.x { width: calc(100%-10px); word-wrap: break-word; }');
+    expect(compileErrors(badCalc.ast, badCalc.src).some((e) => e.code === 'calc-spacing')).toBe(true);
+    const calcOff = badCalc.src.indexOf('calc(') + 6;
+    const calcFix = codeActions(badCalc, { start: calcOff, end: calcOff }, []).find((a) => a.title.includes('calc()'));
+    expect(calcFix?.edits[0].newText).toBe('calc(100% - 10px)');
+    const depProbs = checkDoc(badCalc.ast, badCalc.src, badCalc.comments, new Index());
+    const wwOff = badCalc.src.indexOf('word-wrap') + 2;
+    const depFix = codeActions(badCalc, { start: wwOff, end: wwOff }, depProbs).find((a) => a.title.includes('overflow-wrap'));
+    expect(depFix?.edits[0].newText).toBe('overflow-wrap');
+
+    const css = "@import './a.css';\n@import './b.css';\n.bg { background: url('./img.png'); }\n";
+    const doc = openDoc('file:///src/main.css', css);
+    expect(documentLinks(doc.ast, doc.src).map((l) => l.target)).toEqual(['./a.css', './b.css', './img.png']);
+    expect(foldingRanges(doc.ast, doc.comments, doc.src).some((f) => f.kind === 'imports')).toBe(true);
+
+    const moveEdits = computeMoveEdits('/repo/src/a.css', '/repo/src/tokens/a.css', new Map([
+      ['file:///repo/src/main.css', { fsPath: '/repo/src/main.css', info: doc.info }],
+    ]));
+    expect(moveEdits).toHaveLength(1);
+    expect(moveEdits[0].newText).toBe('./tokens/a.css');
+
+    const sl = parseStylelintJson(JSON.stringify([{ source: '/a.css', warnings: [{ line: 2, column: 3, severity: 'error', rule: 'color-no-invalid-hex', text: 'Bad hex' }] }]));
+    expect(sl).toHaveLength(1);
+    expect(sl[0].rule).toBe('color-no-invalid-hex');
+
+    // SCSS nested properties resolve against parent prefix (no false unknown-property)
+    const scssDoc = openDoc('file:///nested.scss', '.btn { font: { size: 1rem; weight: 600; } }', 'scss');
+    const scssProbs = checkDoc(scssDoc.ast, scssDoc.src, scssDoc.comments, new Index());
+    expect(scssProbs.filter((p) => p.code === 'unknown-property')).toEqual([]);
+
+    // Attribute selector strings like [href$=".pdf"] do not pollute class symbols
+    const attrDoc = openDoc('file:///attr.css', 'a[href$=".pdf"].download { color: blue; }');
+    const classNames = attrDoc.info.symbols.filter((s) => s.kind === 'class').map((s) => s.name);
+    expect(classNames).toEqual(['.download']);
+
+    // Extract to custom property inserts into existing :root rather than duplicating it
+    const rootDoc = openDoc('file:///root.css', ':root {\n  --a: 1px;\n}\n.c { color: #264de4; }\n');
+    const extOff = rootDoc.src.indexOf('#264de4') + 1;
+    const extAct = codeActions(rootDoc, { start: extOff, end: extOff }, []).find((a) => a.title.includes('Extract'));
+    expect(extAct?.edits[0].newText).not.toContain(':root');
+    expect(extAct?.edits[0].span.start).toBe(rootDoc.src.indexOf('}'));
+
+    // Bloom filter matches escaped Tailwind class identifiers without false negatives
+    const bf = wordFilter('.sm\\:grid-cols-2 { width: 50%; }');
+    expect(mayMention(bf, 'sm\\:grid-cols-2')).toBe(true);
+    expect(mayMention(bf, 'nonexistent-token-xyz')).toBe(false);
+  });
+});

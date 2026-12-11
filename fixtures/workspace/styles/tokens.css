@@ -1,0 +1,23 @@
+@layer reset, tokens, components, utilities;
+
+@property --brand-hue {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 262;
+}
+
+:root {
+  --brand-primary: oklch(0.55 0.22 262);
+  --surface-bg: #ffffff;
+  --text-main: #111827;
+  --space-md: 1.5rem;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
