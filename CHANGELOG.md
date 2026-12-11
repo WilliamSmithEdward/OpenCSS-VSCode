@@ -2,6 +2,11 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.0.1
+
+- Keep color hover tooltip width consistent with VS Code's built-in color picker by fixing lazy list continuation on `WCAG 2.1 Contrast` and formatting literal, custom-property, and fallback color hover lines compactly.
+- Guard `color-mix(...)` in `provideColorPresentations` so dragging the color picker does not replace `color-mix()` expressions with a static color.
+
 ## 1.0.0
 
 - Initial release of OpenCSS: zero-dependency CSS, SCSS, Less, CSS Modules, PostCSS, and Tailwind CSS language intelligence.
