@@ -276,7 +276,12 @@ export class Service {
             const lines = [`\`\`\`css\n${tok.text} (fallback: ${fbVal})\n\`\`\``];
             const fbColor = parseColor(fbVal);
             if (fbColor) {
-              lines.push(`**Fallback Color:** \`${formatHex(fbColor)}\` · \`${formatRgb(fbColor)}\` · \`${formatOklch(fbColor)}\``);
+              lines.push([
+                '**Fallback Color**',
+                `**Hex** \`${formatHex(fbColor)}\``,
+                `**RGB** \`${formatRgb(fbColor)}\``,
+                `**OKLCH** \`${formatOklch(fbColor)}\``,
+              ].join('  \n'));
             }
             return { markdown: lines.join('\n\n'), span: { start: tok.start, end: tok.end } };
           }
@@ -295,7 +300,11 @@ export class Service {
       }
       const color = finalVal ? parseColor(finalVal) : undefined;
       if (color) {
-        lines.push(`**Color:** \`${formatHex(color)}\` · \`${formatRgb(color)}\` · \`${formatOklch(color)}\``);
+        lines.push([
+          `**Hex** \`${formatHex(color)}\``,
+          `**RGB** \`${formatRgb(color)}\``,
+          `**OKLCH** \`${formatOklch(color)}\``,
+        ].join('  \n'));
         if (leaf?.kind === 'Declaration') {
           const contrastLine = this.ruleContrastLine(nodes, leaf.property.toLowerCase(), color, doc.uri);
           if (contrastLine) lines.push(contrastLine);
@@ -383,17 +392,18 @@ export class Service {
         const colors = findColorsInValue(leaf.value, leaf.valueSpan.start);
         for (const cm of colors) {
           if (offset >= cm.start && offset <= cm.end) {
-            const lines = [
-              `\`\`\`css\n${cm.raw}\n\`\`\``,
-              `- **Hex:** \`${formatHex(cm.color)}\``,
-              `- **RGB:** \`${formatRgb(cm.color)}\``,
-              `- **HSL:** \`${formatHsl(cm.color)}\``,
-              `- **OKLCH:** \`${formatOklch(cm.color)}\``,
+            const sections: string[] = [
+              [
+                `**Hex** \`${formatHex(cm.color)}\``,
+                `**RGB** \`${formatRgb(cm.color)}\``,
+                `**HSL** \`${formatHsl(cm.color)}\``,
+                `**OKLCH** \`${formatOklch(cm.color)}\``,
+              ].join('  \n'),
             ];
             // Check sibling color/background-color in enclosing rule for live WCAG contrast (supports var() too!)
             const contrastLine = this.ruleContrastLine(nodes, leaf.property.toLowerCase(), cm.color, doc.uri);
-            if (contrastLine) lines.push(contrastLine);
-            return { markdown: lines.join('\n'), span: { start: cm.start, end: cm.end } };
+            if (contrastLine) sections.push(contrastLine);
+            return { markdown: sections.join('\n\n'), span: { start: cm.start, end: cm.end } };
           }
         }
 
@@ -638,7 +648,7 @@ export class Service {
     const fg = prop === 'color' ? color : partnerColor;
     const bg = prop === 'color' ? partnerColor : color;
     const ratio = contrastRatio(fg, bg);
-    return `**WCAG 2.1 Contrast** (vs \`${partnerProp}\`): **${ratio.toFixed(2)}:1 (${wcagRating(ratio)})**`;
+    return `**WCAG 2.1 Contrast:** **${ratio.toFixed(2)}:1 (${wcagRating(ratio)})**  \nvs \`${partnerProp}\``;
   }
 
   private completeCustomProperties(prefix = '', wrapInVar = false): CompletionEntry[] {

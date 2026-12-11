@@ -44,11 +44,16 @@ describe('Service language intelligence', () => {
     expect(hoverSel?.markdown).toContain('.card:hover');
     expect(hoverSel?.markdown).toContain('(0, 2, 0)');
 
-    // Color hover with WCAG contrast against background-color
+    // Color hover with WCAG contrast against background-color (compact lines matching color picker width)
     const colorHover = service.hover(aDoc, appCss.indexOf('#111827') + 2);
     expect(colorHover?.markdown).toContain('OKLCH');
     expect(colorHover?.markdown).toContain('WCAG 2.1 Contrast');
     expect(colorHover?.markdown).toContain('AAA');
+    expect(colorHover?.markdown).toContain('\n\n**WCAG 2.1 Contrast:**');
+    for (const line of (colorHover?.markdown ?? '').split('\n')) {
+      const visible = line.replace(/[*`]/g, '').trim();
+      expect(visible.length).toBeLessThanOrEqual(36);
+    }
 
     // rem -> px hover
     const remHover = service.hover(aDoc, appCss.indexOf('1.25rem') + 2, { rootFontSize: 16 });
