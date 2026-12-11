@@ -421,8 +421,8 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     },
     provideColorPresentations(color, context) {
       const text = context.document.getText(context.range);
-      // Do not overwrite `var(--token)` with a literal color when dragging picker on a var reference
-      if (text.startsWith('--')) return [];
+      // Do not overwrite `var(--token)` or `color-mix(...)` with a literal color when dragging picker
+      if (text.startsWith('--') || text.toLowerCase().startsWith('color-mix(')) return [];
       const rgba = { r: color.red, g: color.green, b: color.blue, a: color.alpha };
       return [
         new vscode.ColorPresentation(formatHex(rgba)),
