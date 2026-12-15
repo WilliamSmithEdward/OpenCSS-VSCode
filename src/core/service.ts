@@ -258,7 +258,8 @@ export class Service {
   }
 
   hover(doc: Doc, offset: number, opts: HoverOptions = {}): HoverResult | undefined {
-    const rootFontSize = opts.rootFontSize ?? 16;
+    const rawRoot = opts.rootFontSize ?? 16;
+    const rootFontSize = Number.isFinite(rawRoot) && rawRoot > 0 ? rawRoot : 16;
     const nodes = pathAt(doc.ast, offset);
     const leaf = nodes[nodes.length - 1];
     const tok = tokenAt(doc.tokens, offset);
@@ -971,7 +972,8 @@ export class Service {
     const out: InlayHintEntry[] = [];
     const showVars = opts.customPropertyValues !== false;
     const showPx = opts.pxEquivalent === true;
-    const rootFontSize = opts.rootFontSize ?? 16;
+    const rawRoot = opts.rootFontSize ?? 16;
+    const rootFontSize = Number.isFinite(rawRoot) && rawRoot > 0 ? rawRoot : 16;
     const varRe = /var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,[^)]*)?\)/g;
     const remRe = /\b([+-]?(?:\d+\.?\d*|\.\d+))rem\b/gi;
 

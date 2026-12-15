@@ -53,8 +53,10 @@ export function parseStylelintJson(raw: string): ExternalDiagnostic[] {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
+  const MAX_STYLELINT_WARNINGS = 5000;
   const out: ExternalDiagnostic[] = [];
   for (const entry of parsed) {
+    if (out.length >= MAX_STYLELINT_WARNINGS) break;
     if (!entry || typeof entry !== 'object') continue;
     const source = typeof (entry as { source?: unknown }).source === 'string'
       ? (entry as { source: string }).source
@@ -62,6 +64,7 @@ export function parseStylelintJson(raw: string): ExternalDiagnostic[] {
     const warnings = (entry as { warnings?: unknown }).warnings;
     if (!Array.isArray(warnings)) continue;
     for (const w of warnings) {
+      if (out.length >= MAX_STYLELINT_WARNINGS) break;
       if (!w || typeof w !== 'object') continue;
       const rec = w as Record<string, unknown>;
       out.push({

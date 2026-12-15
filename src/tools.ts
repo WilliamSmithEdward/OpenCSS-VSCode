@@ -70,6 +70,7 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
       const f = item.file || (targets.length === 1 ? targets[0] : '');
       if (!f) continue;
       const list = byFile.get(f) ?? [];
+      if (list.length >= 500) continue;
       const range = new vscode.Range(
         Math.max(0, item.line - 1),
         Math.max(0, item.column - 1),
