@@ -1,6 +1,10 @@
 /** Minimal glob-to-RegExp matcher for index and diagnostic exclude settings. */
 export function globToRegExp(pattern: string): RegExp {
-  const norm = pattern.replace(/\\/g, '/');
+  // Collapse redundant `**/` and `*` runs to prevent exponential backtracking (ReDoS).
+  const norm = pattern
+    .replace(/\\/g, '/')
+    .replace(/\*{3,}/g, '**')
+    .replace(/(?:\*\*\/)+/g, '**/');
   let re = '^';
   for (let i = 0; i < norm.length; i++) {
     const ch = norm[i];

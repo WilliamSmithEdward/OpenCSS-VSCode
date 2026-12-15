@@ -228,23 +228,30 @@ export function computeSelectorSpecificity(selectorList: string, depth = 0): Spe
   return maxSpecificity(parts.map((p) => computeSingleSelector(p, depth)));
 }
 
+const MAX_MERGED_SELECTORS = 64;
+const MAX_RESOLVED_SELECTOR_LEN = 4096;
+
 /** Resolves a nested selector chain (outermost -> innermost) into a concrete CSS selector string. */
 export function resolveNestedSelector(chain: readonly string[]): string {
   if (chain.length === 0) return '';
   let current = chain[0].trim();
+  if (current.length > MAX_RESOLVED_SELECTOR_LEN) return current.slice(0, MAX_RESOLVED_SELECTOR_LEN);
   for (let i = 1; i < chain.length; i++) {
     const child = chain[i].trim();
     if (!child) continue;
     const parents = splitTopLevelCommas(current);
     const children = splitTopLevelCommas(child);
     const merged: string[] = [];
-    for (const p of parents) {
+    let totalLen = 0;
+    outer: for (const p of parents) {
       for (const ch of children) {
-        if (ch.includes('&')) {
-          merged.push(ch.replace(/&/g, p));
-        } else {
-          merged.push(`${p} ${ch}`);
+        const next = ch.includes('&') ? ch.replace(/&/g, p) : `${p} ${ch}`;
+        if (merged.length >= MAX_MERGED_SELECTORS || totalLen + next.length > MAX_RESOLVED_SELECTOR_LEN) {
+          if (merged.length === 0) merged.push(next.slice(0, MAX_RESOLVED_SELECTOR_LEN));
+          break outer;
         }
+        merged.push(next);
+        totalLen += next.length + 2;
       }
     }
     current = merged.join(', ');

@@ -479,12 +479,17 @@ export function wcagRating(ratio: number): 'AAA' | 'AA' | 'AA Large' | 'Fail' {
 
 const COLOR_SCAN_RE = /#[0-9a-fA-F]{3,8}\b|\bcolor-mix\((?:[^()]|\([^()]*\))+\)|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]+\)/gi;
 
+const MAX_COLOR_VALUE_LEN = 16_384;
+const MAX_COLORS_PER_VALUE = 64;
+
 /** Extracts all literal color occurrences within a declaration value string. */
 export function findColorsInValue(value: string, valueStartOffset: number): ColorMatch[] {
+  if (value.length > MAX_COLOR_VALUE_LEN) return [];
   const out: ColorMatch[] = [];
   COLOR_SCAN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = COLOR_SCAN_RE.exec(value)) !== null) {
+    if (out.length >= MAX_COLORS_PER_VALUE) return out;
     const parsed = parseColor(m[0]);
     if (parsed) {
       out.push({
@@ -498,6 +503,7 @@ export function findColorsInValue(value: string, valueStartOffset: number): Colo
   // Check standalone named color words (only if not inside a function already matched)
   const wordRe = /\b[a-z]{3,20}\b/gi;
   while ((m = wordRe.exec(value)) !== null) {
+    if (out.length >= MAX_COLORS_PER_VALUE) return out;
     const lower = m[0].toLowerCase();
     if (!Object.hasOwn(NAMED_COLORS, lower) || lower === 'transparent') continue;
     const absStart = valueStartOffset + m.index;

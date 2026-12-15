@@ -58,9 +58,11 @@ export function formatCss(src: string, dialect: Dialect = 'css', opts: FormatOpt
   let interpDepth = 0;
   let atLineStart = true;
 
+  const MAX_INDENT_DEPTH = 64;
+
   const writeIndent = (): void => {
     if (atLineStart && depth > 0) {
-      out.push(indentUnit.repeat(depth));
+      out.push(indentUnit.repeat(Math.min(depth, MAX_INDENT_DEPTH)));
     }
     atLineStart = false;
   };
