@@ -5,18 +5,6 @@
 
 const WORDS = 8; // 8 * 32 = 256 bits
 
-function hashPair(word: string): [number, number] {
-  let h1 = 2166136261;
-  let h2 = 5381;
-  for (let i = 0; i < word.length; i++) {
-    const c = word.charCodeAt(i);
-    h1 ^= c;
-    h1 = Math.imul(h1, 16777619);
-    h2 = ((h2 << 5) + h2) ^ c;
-  }
-  return [(h1 >>> 0) & 255, (h2 >>> 0) & 255];
-}
-
 function isWordChar(c: number): boolean {
   return (
     (c >= 65 && c <= 90) ||
@@ -30,15 +18,25 @@ function isWordChar(c: number): boolean {
   );
 }
 
+/** Zero-allocation Bloom filter builder over word slices in `src`. */
 export function wordFilter(src: string): Uint32Array {
   const bits = new Uint32Array(WORDS);
   const len = src.length;
   let i = 0;
   while (i < len) {
     if (isWordChar(src.charCodeAt(i))) {
-      const start = i++;
-      while (i < len && isWordChar(src.charCodeAt(i))) i++;
-      const [b1, b2] = hashPair(src.slice(start, i));
+      let h1 = 2166136261;
+      let h2 = 5381;
+      while (i < len) {
+        const c = src.charCodeAt(i);
+        if (!isWordChar(c)) break;
+        h1 ^= c;
+        h1 = Math.imul(h1, 16777619);
+        h2 = ((h2 << 5) + h2) ^ c;
+        i++;
+      }
+      const b1 = (h1 >>> 0) & 255;
+      const b2 = (h2 >>> 0) & 255;
       bits[b1 >>> 5] |= 1 << (b1 & 31);
       bits[b2 >>> 5] |= 1 << (b2 & 31);
     } else {
@@ -54,9 +52,18 @@ export function mayMention(filter: Uint32Array, word: string): boolean {
   const len = word.length;
   while (i < len) {
     if (isWordChar(word.charCodeAt(i))) {
-      const start = i++;
-      while (i < len && isWordChar(word.charCodeAt(i))) i++;
-      const [b1, b2] = hashPair(word.slice(start, i));
+      let h1 = 2166136261;
+      let h2 = 5381;
+      while (i < len) {
+        const c = word.charCodeAt(i);
+        if (!isWordChar(c)) break;
+        h1 ^= c;
+        h1 = Math.imul(h1, 16777619);
+        h2 = ((h2 << 5) + h2) ^ c;
+        i++;
+      }
+      const b1 = (h1 >>> 0) & 255;
+      const b2 = (h2 >>> 0) & 255;
       if (((filter[b1 >>> 5] & (1 << (b1 & 31))) === 0) || ((filter[b2 >>> 5] & (1 << (b2 & 31))) === 0)) {
         return false;
       }
