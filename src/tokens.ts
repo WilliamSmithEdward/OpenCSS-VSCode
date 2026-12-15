@@ -104,10 +104,14 @@ export function registerTokenExplorer(workspace: Workspace): vscode.Disposable[]
   const provider = new TokenExplorerProvider(workspace);
   const view = vscode.window.createTreeView('opencss.tokens', { treeDataProvider: provider, showCollapseAll: true });
   const openCmd = vscode.commands.registerCommand('opencss._openSymbol', async (sym: CssSymbol) => {
-    const uri = vscode.Uri.parse(sym.uri);
-    const doc = await vscode.workspace.openTextDocument(uri);
-    const range = rangeOf({ src: doc.getText() }, sym.nameSpan);
-    await vscode.window.showTextDocument(doc, { selection: range });
+    try {
+      const uri = vscode.Uri.parse(sym.uri);
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const range = rangeOf({ src: doc.getText() }, sym.nameSpan);
+      await vscode.window.showTextDocument(doc, { selection: range });
+    } catch {
+      // File may have been deleted or moved since the tree rendered
+    }
   });
   const sub = workspace.onDidChange(() => provider.refresh());
   return [provider, view, openCmd, sub];

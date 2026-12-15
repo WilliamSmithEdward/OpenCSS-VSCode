@@ -11,11 +11,6 @@ export interface FormatOptions {
   newlineBetweenRules?: boolean;
 }
 
-function tokenSignature(src: string, dialect: Dialect): string[] {
-  const { tokens } = lex(src, dialect);
-  return tokens.map((t) => `${t.kind}:${t.text}`);
-}
-
 /**
  * Formats CSS / SCSS / Less source while preserving all comments and verifying
  * exact token-stream equivalence before returning. Returns `undefined` if input
@@ -57,6 +52,8 @@ export function formatCss(src: string, dialect: Dialect = 'css', opts: FormatOpt
   let bracketDepth = 0;
   let interpDepth = 0;
   let atLineStart = true;
+  let cachedDelimPos = -1;
+  let cachedDelimIsDecl = false;
 
   const MAX_INDENT_DEPTH = 64;
 
@@ -203,13 +200,22 @@ export function formatCss(src: string, dialect: Dialect = 'css', opts: FormatOpt
       let isDeclColon = false;
       if (!origSpaceAfter && depth > 0 && parenDepth === 0 && bracketDepth === 0 && nextTok && nextTok.kind !== 'colon') {
         if (prevTok && (prevTok.kind === 'ident' || prevTok.kind === 'var-scss' || prevTok.kind === 'at-keyword')) {
-          // Look ahead to see if `;` or `}` appears before `{`
-          for (let j = i + 1; j < items.length; j++) {
-            const it = items[j];
-            if (it.isComment) continue;
-            const k = it.tok.kind;
-            if (k === 'semicolon' || k === 'rbrace') { isDeclColon = true; break; }
-            if (k === 'lbrace') break;
+          // O(1) amortized lookahead to see if `;` or `}` appears before `{`
+          if (i < cachedDelimPos) {
+            isDeclColon = cachedDelimIsDecl;
+          } else {
+            let foundPos = items.length;
+            let foundDecl = false;
+            for (let j = i + 1; j < items.length; j++) {
+              const it = items[j];
+              if (it.isComment) continue;
+              const k = it.tok.kind;
+              if (k === 'semicolon' || k === 'rbrace') { foundPos = j; foundDecl = true; break; }
+              if (k === 'lbrace') { foundPos = j; foundDecl = false; break; }
+            }
+            cachedDelimPos = foundPos;
+            cachedDelimIsDecl = foundDecl;
+            isDeclColon = foundDecl;
           }
         }
       }
@@ -245,12 +251,11 @@ export function formatCss(src: string, dialect: Dialect = 'css', opts: FormatOpt
   let result = out.join('');
   if (result.length > 0 && !result.endsWith(eol)) result += eol;
 
-  // Token-stream verification gate (never corrupt code!)
-  const beforeSig = tokenSignature(src, dialect);
-  const afterSig = tokenSignature(result, dialect);
-  if (beforeSig.length !== afterSig.length) return undefined;
-  for (let i = 0; i < beforeSig.length; i++) {
-    if (beforeSig[i] !== afterSig[i]) return undefined;
+  // Token-stream verification gate (never corrupt code!) — reuse initial `tokens` without re-lexing `src`
+  const afterTokens = lex(result, dialect).tokens;
+  if (tokens.length !== afterTokens.length) return undefined;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].kind !== afterTokens[i].kind || tokens[i].text !== afterTokens[i].text) return undefined;
   }
 
   return result;

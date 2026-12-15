@@ -767,7 +767,9 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         if (token.isCancellationRequested) return [];
       }
       if (formatted === undefined) {
-        formatted = formatCss(document.getText(), dialectForPath(document.uri.fsPath, document.languageId), {
+        const text = document.getText();
+        if (text.length > MAX_HEAVY_DOC_BYTES) return [];
+        formatted = formatCss(text, dialectForPath(document.uri.fsPath, document.languageId), {
           tabSize: options.tabSize,
           insertSpaces: options.insertSpaces,
           newlineBetweenRules: cfg.get<boolean>('format.newlineBetweenRules', true),

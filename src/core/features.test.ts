@@ -260,5 +260,10 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const longValDoc = openDoc('file:///long.css', `.a { content: "${'x'.repeat(3000)}"; }`);
     const acts = codeActions(longValDoc, { start: 18, end: 18 }, []);
     for (const a of acts) expect(a.title.length).toBeLessThan(120);
+
+    // 11. Formatter colon lookahead stays O(N) on thousands of colons in a single block
+    const t3 = performance.now();
+    formatCss(`.a { ${'a:b '.repeat(3000)} }`);
+    expect(performance.now() - t3).toBeLessThan(200);
   });
 });
