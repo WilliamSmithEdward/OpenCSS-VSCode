@@ -6,6 +6,7 @@ import { compileErrors } from './compile';
 import { formatCss } from './format';
 import { globToRegExp } from './glob';
 import { Index } from './index';
+import { lex } from './lexer';
 import { markupContextAt } from './markup';
 import { computeMoveEdits } from './move';
 import { computePasteImports } from './paste';
@@ -244,5 +245,20 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
 
     // 7. Huge paste payloads skip import scanning
     expect(computePasteImports('var(--x)'.repeat(20_000), bigRuleDoc, '/a.css', new Index(), () => '/b.css')).toEqual([]);
+
+    // 8. Repeated unclosed `url(` stays O(N) in lexer (no quadratic rescanning)
+    const t2 = performance.now();
+    lex('url(a '.repeat(5000));
+    expect(performance.now() - t2).toBeLessThan(100);
+
+    // 9. Zero/negative rootFontSize falls back to 16px (never Infinity/NaN)
+    const pxDoc = openDoc('file:///px.css', '.a { font-size: 32px; }');
+    expect(convertPxRemEdits(pxDoc, 'px-to-rem', 0)[0]?.newText).toBe('2rem');
+    expect(convertPxRemEdits(pxDoc, 'px-to-rem', -4)[0]?.newText).toBe('2rem');
+
+    // 10. CodeAction titles stay short even on long declaration values
+    const longValDoc = openDoc('file:///long.css', `.a { content: "${'x'.repeat(3000)}"; }`);
+    const acts = codeActions(longValDoc, { start: 18, end: 18 }, []);
+    for (const a of acts) expect(a.title.length).toBeLessThan(120);
   });
 });

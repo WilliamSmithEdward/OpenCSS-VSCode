@@ -175,6 +175,8 @@ export function lex(src: string, dialect: Dialect = 'css'): LexResult {
   const len = src.length;
   const allowLineComments = dialect !== 'css';
   let i = 0;
+  let noCloseParenAfter = len;
+  const MAX_UNQUOTED_URL_LEN = 65_536;
 
   while (i < len) {
     const c = src.charCodeAt(i);
@@ -326,14 +328,15 @@ export function lex(src: string, dialect: Dialect = 'css'): LexResult {
       const text = src.slice(start, i);
 
       // Check for unquoted url(...) per CSS Syntax Level 3
-      if (text.toLowerCase() === 'url' && i < len && src.charCodeAt(i) === 40) {
+      if (text.toLowerCase() === 'url' && i < len && src.charCodeAt(i) === 40 && i < noCloseParenAfter) {
         let j = i + 1;
         while (j < len && isWhitespace(src.charCodeAt(j))) j++;
         if (j < len && src.charCodeAt(j) !== 34 && src.charCodeAt(j) !== 39) {
-          // Scan unquoted URL up to matching ')' (allowing whitespace/newlines inside data URIs)
+          // Scan unquoted URL up to matching ')' (bounded to prevent O(N^2) rescanning on unclosed url()s)
           let k = j;
           let depth = 1;
-          while (k < len && depth > 0) {
+          const scanLimit = Math.min(len, j + MAX_UNQUOTED_URL_LEN);
+          while (k < scanLimit && depth > 0) {
             const ch = src.charCodeAt(k);
             if (ch === 92) {
               k += 2;
@@ -343,16 +346,19 @@ export function lex(src: string, dialect: Dialect = 'css'): LexResult {
             else if (ch === 41) {
               depth--;
               if (depth === 0) break;
-            } else if (ch === 59 || ch === 123 || ch === 125) {
-              // Stop before stray statement delimiters if unclosed
-              if (ch === 123 || ch === 125) break;
+            } else if (ch === 123 || ch === 125) {
+              // Stop before stray block delimiters if unclosed
+              break;
             }
             k++;
           }
-          if (k < len && src.charCodeAt(k) === 41) {
+          if (k < scanLimit && src.charCodeAt(k) === 41) {
             i = k + 1;
             tokens.push({ kind: 'url', start, end: i, text: src.slice(start, i) });
             continue;
+          }
+          if (k >= len) {
+            noCloseParenAfter = i;
           }
         }
       }

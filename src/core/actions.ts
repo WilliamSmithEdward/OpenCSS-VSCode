@@ -91,21 +91,22 @@ export function sortAllProperties(doc: Doc, order: SortOrder): TextEdit[] {
 
 /** Converts all `px` -> `rem` (or `rem` -> `px`) values within a document. */
 export function convertPxRemEdits(doc: Doc, direction: 'px-to-rem' | 'rem-to-px', rootFontSize = 16): TextEdit[] {
+  const safeRoot = Number.isFinite(rootFontSize) && rootFontSize > 0 ? rootFontSize : 16;
   const edits: TextEdit[] = [];
   const re = direction === 'px-to-rem'
     ? /\b([+-]?(?:\d+\.?\d*|\.\d+))px\b/gi
     : /\b([+-]?(?:\d+\.?\d*|\.\d+))rem\b/gi;
 
   walk(doc.ast, (node) => {
-    if (node.kind !== 'Declaration' || !node.value) return;
+    if (node.kind !== 'Declaration' || !node.value || node.value.length > 16_384) return;
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(node.value)) !== null) {
       const val = parseFloat(m[1]);
       if (val === 0) continue;
       const converted = direction === 'px-to-rem'
-        ? `${Number((val / rootFontSize).toFixed(4))}rem`
-        : `${Number((val * rootFontSize).toFixed(2))}px`;
+        ? `${Number((val / safeRoot).toFixed(4))}rem`
+        : `${Number((val * safeRoot).toFixed(2))}px`;
       edits.push({
         span: {
           start: node.valueSpan.start + m.index,
@@ -237,7 +238,8 @@ export function codeActions(
   opts: { rootFontSize?: number; sortOrder?: SortOrder; index?: Index } = {},
 ): ActionItem[] {
   const actions: ActionItem[] = [];
-  const rootFontSize = opts.rootFontSize ?? 16;
+  const rawRoot = opts.rootFontSize ?? 16;
+  const rootFontSize = Number.isFinite(rawRoot) && rawRoot > 0 ? rawRoot : 16;
   const sortOrder = opts.sortOrder ?? 'concentric';
   const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
 
@@ -309,9 +311,9 @@ export function codeActions(
   const decl = [...nodes].reverse().find((n): n is Declaration => n.kind === 'Declaration');
   const rule = [...nodes].reverse().find((n): n is Rule => n.kind === 'Rule');
 
-  if (decl && decl.value) {
+  if (decl && decl.value && decl.value.length <= 16_384) {
     // Quick fix for calc() missing whitespace around '+' or '-'
-    if (decl.value.toLowerCase().includes('calc(')) {
+    if (/calc\(/i.test(decl.value)) {
       const calcRe = /\bcalc\(([^()]+)\)/gi;
       let cm: RegExpExecArray | null;
       while ((cm = calcRe.exec(decl.value)) !== null) {
@@ -416,7 +418,7 @@ export function codeActions(
     }
 
     // Extract value to CSS Custom Property (reuses existing :root or inserts after @charset/@import/@use)
-    if (!decl.property.startsWith('--') && !decl.value.includes('var(')) {
+    if (!decl.property.startsWith('--') && !decl.value.includes('var(') && decl.value.length <= 2048) {
       const varName = `--${decl.property.toLowerCase().replace(/[^a-z0-9-]/g, '')}`;
       const existingRoot = doc.ast.body.find((s): s is Rule => s.kind === 'Rule' && s.selector.trim() === ':root');
       let insertEdit: TextEdit;
@@ -436,8 +438,9 @@ export function codeActions(
         const lead = insertAt > 0 ? eol : '';
         insertEdit = { span: { start: insertAt, end: insertAt }, newText: `${lead}:root {${eol}  ${varName}: ${decl.value};${eol}}${eol}${eol}` };
       }
+      const previewVal = decl.value.length > 40 ? `${decl.value.slice(0, 37)}...` : decl.value;
       actions.push({
-        title: `Extract '${decl.value}' to custom property '${varName}'`,
+        title: `Extract '${previewVal}' to custom property '${varName}'`,
         kind: 'refactor',
         edits: [insertEdit, { span: decl.valueSpan, newText: `var(${varName})` }],
       });

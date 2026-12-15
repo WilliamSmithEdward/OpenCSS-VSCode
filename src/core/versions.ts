@@ -49,7 +49,7 @@ export function versionErrors(ast: Stylesheet, target: BaselineTarget): VersionE
           end: node.propertySpan.end,
         });
       }
-      if (node.value) {
+      if (node.value && node.value.length <= 16_384) {
         FN_CALL_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = FN_CALL_RE.exec(node.value)) !== null) {
