@@ -2,6 +2,12 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.0.2
+
+- **Stability & crash hardening**: Prevent Extension Host `EPIPE` crashes in external tool runners (`prettier`/`biome`/`stylelint`), track and kill active child processes on deactivate, sanitize invalid `opencss.rootFontSize` values, and handle stale/deleted files gracefully in the Token Explorer.
+- **Memory & cache hardening**: Replace the unbounded-byte disk doc cache with a 64-entry / 4 MB true LRU cache, enforce a 4 MB open-document parse guard on giant generated bundles, cap stored symbol previews/values, clear all workspace/provider/webview caches and listeners on dispose, and drop `retainContextWhenHidden` on the Settings webview.
+- **Renderer & algorithmic protection**: Cap per-document colors, CodeLenses, diagnostics, TODO decorations, links, folding ranges, outline symbols, and completion lists; switch markup adjacency to a bounded window; add `CancellationToken` checks to async providers; debounce/batch file-watcher indexing; and eliminate `O(N^2)` / exponential / ReDoS edge cases in `lexer.ts`, `format.ts`, `specificity.ts`, `ranges.ts`, `checks.ts`, `glob.ts`, `color.ts`, and `words.ts`.
+
 ## 1.0.1
 
 - Keep color hover tooltip width consistent with VS Code's built-in color picker by fixing lazy list continuation on `WCAG 2.1 Contrast` and formatting literal, custom-property, and fallback color hover lines compactly.
