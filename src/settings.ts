@@ -339,6 +339,12 @@ function renderHtml(nonce: string, cspSource: string): string {
 
 export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOpen: () => boolean } {
   let panel: vscode.WebviewPanel | undefined;
+  let panelListeners: vscode.Disposable[] = [];
+
+  const disposePanelListeners = (): void => {
+    for (const d of panelListeners) d.dispose();
+    panelListeners = [];
+  };
 
   const sync = (): void => {
     if (panel) void panel.webview.postMessage({ type: 'sync', values: snapshotValues() });
@@ -350,24 +356,31 @@ export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOp
       sync();
       return;
     }
-    panel = vscode.window.createWebviewPanel(
+    const nextPanel = vscode.window.createWebviewPanel(
       'opencss.settings',
       vscode.l10n.t('OpenCSS Settings'),
       vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
+      { enableScripts: true },
     );
+    panel = nextPanel;
     const nonce = randomBytes(16).toString('base64');
-    panel.webview.html = renderHtml(nonce, panel.webview.cspSource);
-    panel.webview.onDidReceiveMessage(async (msg: { type?: string; key?: string; value?: unknown }) => {
-      if (msg.type === 'ready') {
-        sync();
-      } else if (msg.type === 'set' && typeof msg.key === 'string') {
-        const cfg = vscode.workspace.getConfiguration('opencss', activeFolder()?.uri);
-        const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-        await cfg.update(msg.key, msg.value, target);
-      }
-    });
-    panel.onDidDispose(() => { panel = undefined; });
+    nextPanel.webview.html = renderHtml(nonce, nextPanel.webview.cspSource);
+    panelListeners = [
+      nextPanel.webview.onDidReceiveMessage(async (msg: { type?: string; key?: string; value?: unknown }) => {
+        if (panel !== nextPanel) return;
+        if (msg.type === 'ready') {
+          sync();
+        } else if (msg.type === 'set' && typeof msg.key === 'string') {
+          const cfg = vscode.workspace.getConfiguration('opencss', activeFolder()?.uri);
+          const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+          await cfg.update(msg.key, msg.value, target);
+        }
+      }),
+      nextPanel.onDidDispose(() => {
+        if (panel === nextPanel) panel = undefined;
+        disposePanelListeners();
+      }),
+    ];
   });
 
   const cfgWatch = vscode.workspace.onDidChangeConfiguration((e) => {
@@ -375,7 +388,15 @@ export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOp
   });
 
   return {
-    disposables: [openCmd, cfgWatch, new vscode.Disposable(() => panel?.dispose())],
+    disposables: [
+      openCmd,
+      cfgWatch,
+      new vscode.Disposable(() => {
+        disposePanelListeners();
+        panel?.dispose();
+        panel = undefined;
+      }),
+    ],
     isOpen: () => panel !== undefined,
   };
 }

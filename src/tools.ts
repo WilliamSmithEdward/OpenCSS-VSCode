@@ -2,7 +2,7 @@
  * External CSS tool runners (Stylelint diagnostics, Prettier / Biome stdin formatting).
  * Strictly gated on `vscode.workspace.isTrusted`.
  */
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -22,14 +22,27 @@ function resolveBin(folder: string, name: string): string {
   return `${name}${ext}`;
 }
 
-function execStdin(cmd: string, args: string[], cwd: string, stdin?: string): Promise<{ stdout: string; stderr: string; code: number }> {
+function execStdin(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  activeChildren: Set<ChildProcess>,
+  stdin?: string,
+): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
     const isWinCmd = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
+    let settled = false;
     const child = execFile(cmd, args, { cwd, shell: isWinCmd, maxBuffer: 10 * 1024 * 1024, timeout: 30_000 }, (err, stdout, stderr) => {
+      activeChildren.delete(child);
+      if (settled) return;
+      settled = true;
       const code = err && typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : err ? 1 : 0;
       resolve({ stdout: stdout ?? '', stderr: stderr ?? '', code });
     });
+    activeChildren.add(child);
     if (stdin !== undefined && child.stdin) {
+      // Prevent unhandled EPIPE stream errors when the binary is missing or exits early.
+      child.stdin.on('error', () => {});
       child.stdin.write(stdin);
       child.stdin.end();
     }
@@ -38,15 +51,19 @@ function execStdin(cmd: string, args: string[], cwd: string, stdin?: string): Pr
 
 export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   const diags = vscode.languages.createDiagnosticCollection('OpenCSS (Stylelint)');
+  const activeChildren = new Set<ChildProcess>();
+  const inFlightStylelint = new Set<string>();
+  let disposed = false;
 
   const runStylelint = async (targets: string[], cwd: string, uri?: vscode.Uri): Promise<void> => {
-    if (!vscode.workspace.isTrusted) return;
+    if (disposed || !vscode.workspace.isTrusted) return;
     const custom = vscode.workspace.getConfiguration('opencss', uri).get<string>('stylelint.command', '').trim();
     const parts = custom ? splitCommandArgs(custom) : [resolveBin(cwd, 'stylelint')];
     const [bin, ...baseArgs] = parts;
     const args = [...baseArgs, '--formatter', 'json', ...targets];
     log.info(`Running Stylelint: ${bin} ${args.join(' ')}`);
-    const { stdout } = await execStdin(bin, args, cwd);
+    const { stdout } = await execStdin(bin, args, cwd, activeChildren);
+    if (disposed) return;
     const items = parseStylelintJson(stdout);
     const byFile = new Map<string, vscode.Diagnostic[]>();
     for (const item of items) {
@@ -78,9 +95,16 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   };
 
   const runStylelintFile = async (uri: vscode.Uri): Promise<void> => {
+    const key = uri.toString();
+    if (inFlightStylelint.has(key)) return;
     const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
     if (!folder) return;
-    await runStylelint([uri.fsPath], folder, uri);
+    inFlightStylelint.add(key);
+    try {
+      await runStylelint([uri.fsPath], folder, uri);
+    } finally {
+      inFlightStylelint.delete(key);
+    }
   };
 
   const runStylelintWorkspace = async (): Promise<void> => {
@@ -106,8 +130,8 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     const args = engine === 'prettier'
       ? [...baseArgs, '--stdin-filepath', document.uri.fsPath]
       : [...baseArgs, 'format', '--stdin-file-path', document.uri.fsPath];
-    const res = await execStdin(bin, args, folder, document.getText());
-    return res.code === 0 && res.stdout.length > 0 ? res.stdout : undefined;
+    const res = await execStdin(bin, args, folder, activeChildren, document.getText());
+    return !disposed && res.code === 0 && res.stdout.length > 0 ? res.stdout : undefined;
   };
 
   const saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -118,8 +142,17 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
 
   const analyseCmd = vscode.commands.registerCommand('opencss.analyseWorkspace', () => runStylelintWorkspace());
 
+  const cleanup = new vscode.Disposable(() => {
+    disposed = true;
+    inFlightStylelint.clear();
+    for (const child of activeChildren) {
+      try { child.kill(); } catch { /* already exited */ }
+    }
+    activeChildren.clear();
+  });
+
   return {
-    disposables: [diags, saveWatcher, analyseCmd],
+    disposables: [cleanup, diags, saveWatcher, analyseCmd],
     runStylelintFile,
     runStylelintWorkspace,
     formatExternal,
