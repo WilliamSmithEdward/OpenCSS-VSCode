@@ -8,6 +8,7 @@ import { globToRegExp } from './glob';
 import { Index } from './index';
 import { markupContextAt } from './markup';
 import { computeMoveEdits } from './move';
+import { computePasteImports } from './paste';
 import { documentLinks, foldingRanges } from './ranges';
 import { openDoc } from './service';
 import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
@@ -226,5 +227,22 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     // 4. Huge data URI values skip color scanning
     const hugeUri = `url("data:image/svg+xml,${'#fff '.repeat(5000)}")`;
     expect(findColorsInValue(hugeUri, 0)).toEqual([]);
+
+    // 5. Huge declaration values do not bloat symbol previews or stored custom-property values
+    const bigRuleDoc = openDoc('file:///big.css', `:root { --img: ${hugeUri}; } .hero { background-image: ${hugeUri}; }`);
+    const heroSym = bigRuleDoc.info.symbols.find((s) => s.name === '.hero');
+    expect((heroSym?.preview?.length ?? 0)).toBeLessThanOrEqual(200);
+    const varSym = bigRuleDoc.info.symbols.find((s) => s.name === '--img');
+    expect((varSym?.value?.length ?? 0)).toBeLessThanOrEqual(2051);
+
+    // 6. Ignore-comment regex does not backtrack on long whitespace comments
+    const wsComment = `/* opencss-ignore${' '.repeat(5000)}! */\n.a { unknown-x: 1; }`;
+    const wsDoc = openDoc('file:///ws.css', wsComment);
+    const t1 = performance.now();
+    checkDoc(wsDoc.ast, wsDoc.src, wsDoc.comments, new Index());
+    expect(performance.now() - t1).toBeLessThan(50);
+
+    // 7. Huge paste payloads skip import scanning
+    expect(computePasteImports('var(--x)'.repeat(20_000), bigRuleDoc, '/a.css', new Index(), () => '/b.css')).toEqual([]);
   });
 });

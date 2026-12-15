@@ -513,9 +513,11 @@ export class Service {
         });
       }
       if (doc.dialect === 'less') {
-        for (const name of this.index.uniqueNames('less-var')) {
+        let added = 0;
+        for (const name of this.index.namesOf('less-var')) {
           const def = this.index.find('less-var', name)[0];
           out.push({ label: name, kind: 'variable', detail: def?.value });
+          if (++added >= 200) break;
         }
       }
       return out;
@@ -523,14 +525,17 @@ export class Service {
 
     // 3. SCSS `@include ` -> mixins
     if (/@include\s+[a-zA-Z0-9_-]*$/.test(beforeCursor)) {
-      return this.index.uniqueNames('scss-mixin').map((name) => {
+      const out: CompletionEntry[] = [];
+      for (const name of this.index.namesOf('scss-mixin')) {
         const def = this.index.find('scss-mixin', name)[0];
-        return {
+        out.push({
           label: name,
           kind: 'function',
           detail: `@mixin ${name}${def?.params ?? '()'}`,
-        };
-      });
+        });
+        if (out.length >= 200) break;
+      }
+      return out;
     }
 
     // 3b. Inside `@media (...)` or `@container (...)` prelude -> media/container feature completions
@@ -553,11 +558,16 @@ export class Service {
 
     // 4. SCSS `@extend %` -> placeholders
     if (/@extend\s+%[a-zA-Z0-9_-]*$/.test(beforeCursor)) {
-      return this.index.uniqueNames('scss-placeholder').map((name) => ({
-        label: name,
-        kind: 'class',
-        detail: 'SCSS placeholder',
-      }));
+      const out: CompletionEntry[] = [];
+      for (const name of this.index.namesOf('scss-placeholder')) {
+        out.push({
+          label: name,
+          kind: 'class',
+          detail: 'SCSS placeholder',
+        });
+        if (out.length >= 200) break;
+      }
+      return out;
     }
 
     // 5. Inside declaration value (after `:`)
@@ -654,7 +664,7 @@ export class Service {
   private completeCustomProperties(prefix = '', wrapInVar = false): CompletionEntry[] {
     const out: CompletionEntry[] = [];
     const lowerPrefix = prefix.toLowerCase();
-    for (const name of this.index.uniqueNames('custom-property')) {
+    for (const name of this.index.namesOf('custom-property')) {
       if (lowerPrefix && !name.toLowerCase().includes(lowerPrefix)) continue;
       const res = this.index.resolveCustomProperty(name);
       const val = res.resolvedValue ?? res.primary?.value ?? res.primary?.initialValue;
@@ -679,14 +689,16 @@ export class Service {
       }
     }
     if (prop === 'animation' || prop === 'animation-name') {
-      for (const kf of this.index.uniqueNames('keyframes')) {
+      let added = 0;
+      for (const kf of this.index.namesOf('keyframes')) {
         out.push({ label: kf, kind: 'value', detail: '@keyframes', sortText: `0_${kf}` });
+        if (++added >= 200) break;
       }
     }
     // Surface workspace color custom properties directly on color properties
     if (prop === 'color' || prop.endsWith('-color') || prop === 'background' || prop === 'fill' || prop === 'stroke') {
       let added = 0;
-      for (const name of this.index.uniqueNames('custom-property')) {
+      for (const name of this.index.namesOf('custom-property')) {
         const res = this.index.resolveCustomProperty(name);
         if (!res.isColor) continue;
         out.push({
@@ -714,15 +726,19 @@ export class Service {
       });
     }
     if (doc.dialect === 'scss') {
-      for (const v of this.index.uniqueNames('scss-var')) {
+      let added = 0;
+      for (const v of this.index.namesOf('scss-var')) {
         const def = this.index.find('scss-var', v)[0];
         out.push({ label: v, kind: 'variable', detail: def?.value, sortText: `0_${v}` });
+        if (++added >= 200) break;
       }
     }
     if (doc.dialect === 'less') {
-      for (const v of this.index.uniqueNames('less-var')) {
+      let added = 0;
+      for (const v of this.index.namesOf('less-var')) {
         const def = this.index.find('less-var', v)[0];
         out.push({ label: v, kind: 'variable', detail: def?.value, sortText: `0_${v}` });
+        if (++added >= 200) break;
       }
     }
     return out;
@@ -999,10 +1015,15 @@ export class Service {
   }
 
   documentSymbols(doc: Doc): OutlineSymbol[] {
-    const build = (stmts: readonly (Rule | AtRule | Declaration)[]): OutlineSymbol[] => {
+    let count = 0;
+    const MAX_OUTLINE_SYMBOLS = 5000;
+    const build = (stmts: readonly (Rule | AtRule | Declaration)[], depth = 0): OutlineSymbol[] => {
+      if (depth > 128 || count >= MAX_OUTLINE_SYMBOLS) return [];
       const out: OutlineSymbol[] = [];
       for (const s of stmts) {
+        if (count >= MAX_OUTLINE_SYMBOLS) break;
         if (s.kind === 'Rule') {
+          count++;
           const sp = computeSelectorSpecificity(s.selector);
           out.push({
             name: s.selector.replace(/\s+/g, ' ').trim().slice(0, 80) || '(rule)',
@@ -1010,9 +1031,10 @@ export class Service {
             kind: 'rule',
             span: { start: s.start, end: s.end },
             selectionSpan: s.selectorSpan,
-            children: build(s.body),
+            children: build(s.body, depth + 1),
           });
         } else if (s.kind === 'AtRule') {
+          count++;
           const label = (s.prelude ? `@${s.name} ${s.prelude.replace(/\s+/g, ' ').trim().slice(0, 60)}` : `@${s.name}`).trim() || '@rule';
           const kind: OutlineSymbol['kind'] =
             s.name === 'keyframes' ? 'keyframes'
@@ -1025,9 +1047,10 @@ export class Service {
             kind,
             span: { start: s.start, end: s.end },
             selectionSpan: s.nameSpan,
-            children: s.body ? build(s.body) : [],
+            children: s.body ? build(s.body, depth + 1) : [],
           });
         } else if (s.property.startsWith('--') || s.property.startsWith('$') || (doc.dialect === 'less' && s.property.startsWith('@'))) {
+          count++;
           out.push({
             name: s.property || '(variable)',
             detail: s.value.slice(0, 40),
@@ -1091,8 +1114,10 @@ export class Service {
       }
     }
     if (opts.specificity === true) {
-      const visit = (stmts: readonly (Rule | AtRule | Declaration)[], chain: string[]): void => {
+      const visit = (stmts: readonly (Rule | AtRule | Declaration)[], chain: string[], depth = 0): void => {
+        if (depth > 128 || out.length >= 1000) return;
         for (const s of stmts) {
+          if (out.length >= 1000) return;
           if (s.kind === 'Rule') {
             const next = [...chain, s.selector];
             const sp = computeSelectorSpecificity(resolveNestedSelector(next));
@@ -1101,9 +1126,9 @@ export class Service {
               title: `Specificity ${formatSpecificity(sp)}`,
               kind: 'specificity',
             });
-            visit(s.body, next);
+            visit(s.body, next, depth + 1);
           } else if (s.kind === 'AtRule' && s.body) {
-            visit(s.body, chain);
+            visit(s.body, chain, depth + 1);
           }
         }
       };

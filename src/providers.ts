@@ -816,7 +816,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         if (ctx.kind === 'custom-property') {
           const items: vscode.CompletionItem[] = [];
           let isIncomplete = false;
-          for (const name of workspace.index.uniqueNames('custom-property')) {
+          for (const name of workspace.index.namesOf('custom-property')) {
             if (prefix && !name.toLowerCase().includes(prefix)) continue;
             if (items.length >= MAX_MARKUP_COMPLETIONS) { isIncomplete = true; break; }
             const { primary } = workspace.index.resolveCustomProperty(name);
@@ -829,7 +829,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         }
         const items: vscode.CompletionItem[] = [];
         let isIncomplete = false;
-        for (const cls of workspace.index.uniqueNames('class')) {
+        for (const cls of workspace.index.namesOf('class')) {
           const clean = cls.startsWith('.') ? cls.slice(1) : cls;
           if (prefix && !clean.toLowerCase().includes(prefix)) continue;
           if (items.length >= MAX_MARKUP_COMPLETIONS) { isIncomplete = true; break; }

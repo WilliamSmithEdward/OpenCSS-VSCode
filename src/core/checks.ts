@@ -101,8 +101,10 @@ function lineOf(starts: number[], offset: number): number {
 function buildIgnoreMap(comments: readonly Comment[], starts: number[]): Map<number, Set<string>> {
   const map = new Map<number, Set<string>>();
   for (const c of comments) {
-    const nextLineMatch = /opencss-ignore-next-line(?:\s+([a-z0-9-,\s]+))?/i.exec(c.text);
-    const sameLineMatch = !nextLineMatch ? /opencss-ignore(?:\s+([a-z0-9-,\s]+))?/i.exec(c.text) : null;
+    // Bound scanned slice and avoid overlapping whitespace quantifiers (ReDoS-safe).
+    const head = c.text.length > 256 ? c.text.slice(0, 256) : c.text;
+    const nextLineMatch = /opencss-ignore-next-line(?:[ \t]+([a-z0-9,-][a-z0-9, \t-]*))?/i.exec(head);
+    const sameLineMatch = !nextLineMatch ? /opencss-ignore(?:[ \t]+([a-z0-9,-][a-z0-9, \t-]*))?/i.exec(head) : null;
     const match = nextLineMatch ?? sameLineMatch;
     if (!match) continue;
     const targetLine = lineOf(starts, c.start) + (nextLineMatch ? 1 : 0);
@@ -134,6 +136,7 @@ export function checkDoc(
   const starts = hasIgnoreComments ? buildLineStarts(src) : undefined;
   const ignores = starts ? buildIgnoreMap(comments, starts) : undefined;
   const overrides = options.severityOverrides ?? {};
+  const hasKeyframes = index.hasKind('keyframes');
   const out: Problem[] = [];
 
   const emit = (code: ProblemCode, message: string, start: number, end: number, suggestion?: string): void => {
@@ -147,7 +150,8 @@ export function checkDoc(
     out.push({ code, severity: sev, message, start, end, suggestion });
   };
 
-  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string): void {
+  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0): void {
+    if (depth > 128) return;
     const seenProps = new Map<string, Declaration>();
     let fgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
     let bgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
@@ -157,14 +161,14 @@ export function checkDoc(
         if (stmt.body.length === 0) {
           emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end);
         } else {
-          checkBlock(stmt.body, parentAt);
+          checkBlock(stmt.body, parentAt, undefined, depth + 1);
         }
         continue;
       }
 
       if (stmt.kind === 'AtRule') {
         if (stmt.body) {
-          checkBlock(stmt.body, stmt.name);
+          checkBlock(stmt.body, stmt.name, undefined, depth + 1);
         }
         continue;
       }
@@ -182,7 +186,7 @@ export function checkDoc(
       const isLegacyHack = rawProp.startsWith('_') || rawProp.startsWith('*') || rawProp.startsWith('&');
 
       if (stmt.nestedBody) {
-        checkBlock(stmt.nestedBody, parentAt, prop);
+        checkBlock(stmt.nestedBody, parentAt, prop, depth + 1);
         continue;
       }
 
@@ -243,7 +247,7 @@ export function checkDoc(
       }
 
       // Conservative unknown @keyframes check (only when workspace has at least one @keyframes)
-      if ((prop === 'animation-name' || prop === 'animation') && index.uniqueNames('keyframes').length > 0 && stmt.value && !stmt.value.includes('var(') && !stmt.value.includes('$') && !stmt.value.includes('@')) {
+      if ((prop === 'animation-name' || prop === 'animation') && hasKeyframes && stmt.value && !stmt.value.includes('var(') && !stmt.value.includes('$') && !stmt.value.includes('@')) {
         if (prop === 'animation-name') {
           for (const part of stmt.value.split(',')) {
             const name = part.trim();
