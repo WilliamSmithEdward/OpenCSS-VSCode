@@ -86,7 +86,7 @@ function checkAtRule(at: AtRule, out: CompileError[]): void {
 }
 
 function checkDeclaration(decl: Declaration, _src: string, out: CompileError[]): void {
-  if (!decl.value || !decl.value.toLowerCase().includes('calc(')) return;
+  if (!decl.value || decl.value.length > 16_384 || !/calc\(/i.test(decl.value)) return;
   CALC_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = CALC_RE.exec(decl.value)) !== null) {

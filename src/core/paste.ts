@@ -15,6 +15,8 @@ function toRelImport(fromFsPath: string, toFsPath: string): string {
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
+const MAX_PASTE_SCAN_LEN = 100_000;
+
 export function computePasteImports(
   pastedText: string,
   targetDoc: Doc,
@@ -22,6 +24,7 @@ export function computePasteImports(
   index: Index,
   uriToFsPath: (uri: string) => string | undefined,
 ): string[] {
+  if (pastedText.length > MAX_PASTE_SCAN_LEN) return [];
   const neededUris = new Set<string>();
   const existingTargets = new Set(targetDoc.info.imports.map((i) => i.target.toLowerCase()));
   const localNames = new Set(targetDoc.info.symbols.map((s) => s.name));

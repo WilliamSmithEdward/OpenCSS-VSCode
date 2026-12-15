@@ -24,14 +24,16 @@ const URL_RE = /url\(\s*(['"]?)([^'")\s]+)\1\s*\)/gi;
 export function foldingRanges(ast: Stylesheet, comments: readonly Comment[], src: string): FoldRange[] {
   const out: FoldRange[] = [];
 
-  // Block folds
+  // Block folds (use indexOf instead of src.slice to avoid quadratic substring copies on deep nesting)
   walk(ast, (node) => {
     if (node.kind === 'Rule' && node.bodySpan.end > node.bodySpan.start) {
-      if (src.slice(node.bodySpan.start, node.bodySpan.end).includes('\n')) {
+      const nl = src.indexOf('\n', node.bodySpan.start);
+      if (nl >= 0 && nl < node.bodySpan.end) {
         out.push({ start: node.bodySpan.start, end: node.bodySpan.end });
       }
     } else if (node.kind === 'AtRule' && node.bodySpan && node.bodySpan.end > node.bodySpan.start) {
-      if (src.slice(node.bodySpan.start, node.bodySpan.end).includes('\n')) {
+      const nl = src.indexOf('\n', node.bodySpan.start);
+      if (nl >= 0 && nl < node.bodySpan.end) {
         out.push({ start: node.bodySpan.start, end: node.bodySpan.end });
       }
     }
@@ -111,7 +113,7 @@ export function documentLinks(ast: Stylesheet, src: string): DocLink[] {
           if (idx >= 0) out.push({ start: idx, end: idx + m[2].length, target: m[2] });
         }
       }
-      if (node.value.toLowerCase().includes('url(')) {
+      if (node.value.length <= 16_384 && /url\(/i.test(node.value)) {
         URL_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = URL_RE.exec(node.value)) !== null) {

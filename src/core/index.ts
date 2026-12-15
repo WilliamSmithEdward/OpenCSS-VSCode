@@ -85,6 +85,16 @@ export class Index {
     return out;
   }
 
+  hasKind(kind: CssSymbolKind): boolean {
+    const map = this.byKind.get(kind);
+    return map !== undefined && map.size > 0;
+  }
+
+  namesOf(kind: CssSymbolKind): Iterable<string> {
+    const map = this.byKind.get(kind);
+    return map ? map.keys() : [];
+  }
+
   uniqueNames(kind: CssSymbolKind): string[] {
     const map = this.byKind.get(kind);
     return map ? [...map.keys()] : [];

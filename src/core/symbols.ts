@@ -81,25 +81,41 @@ function maskAttributeSelectors(sel: string): string {
   return out;
 }
 
+const MAX_SYMBOL_VALUE_LEN = 2048;
+const MAX_PREVIEW_VAL_LEN = 80;
+const MAX_PREVIEW_LEN = 200;
+const MAX_EXTRACT_DEPTH = 128;
+
 export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileInfo {
   const symbols: CssSymbol[] = [];
   const imports: CssImport[] = [];
 
-  function visitStatements(stmts: readonly Statement[], selectorChain: string[], atContext: string[]): void {
+  function trimValue(val: string): string {
+    return val.length > MAX_SYMBOL_VALUE_LEN ? `${val.slice(0, MAX_SYMBOL_VALUE_LEN)}...` : val;
+  }
+
+  function visitStatements(stmts: readonly Statement[], selectorChain: string[], atContext: string[], depth = 0): void {
+    if (depth > MAX_EXTRACT_DEPTH) return;
     for (const stmt of stmts) {
       if (stmt.kind === 'Declaration') {
-        handleDeclaration(stmt, selectorChain, atContext);
+        handleDeclaration(stmt, selectorChain, atContext, depth);
       } else if (stmt.kind === 'Rule') {
-        handleRule(stmt, selectorChain, atContext);
+        handleRule(stmt, selectorChain, atContext, depth);
       } else if (stmt.kind === 'AtRule') {
-        handleAtRule(stmt, selectorChain, atContext);
+        handleAtRule(stmt, selectorChain, atContext, depth);
       }
     }
   }
 
-  function handleDeclaration(decl: Declaration, selectorChain: string[], atContext: string[]): void {
+  function handleDeclaration(decl: Declaration, selectorChain: string[], atContext: string[], depth: number): void {
     const prop = decl.property;
-    const ctx = [...atContext, resolveNestedSelector(selectorChain)].filter(Boolean).join(' > ') || undefined;
+    let cachedCtx: string | null = null;
+    const getCtx = (): string | undefined => {
+      if (cachedCtx === null) {
+        cachedCtx = [...atContext, resolveNestedSelector(selectorChain)].filter(Boolean).join(' > ');
+      }
+      return cachedCtx || undefined;
+    };
 
     if (prop.startsWith('--')) {
       symbols.push({
@@ -108,8 +124,8 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         uri,
         span: { start: decl.start, end: decl.end },
         nameSpan: decl.propertySpan,
-        value: decl.value,
-        context: ctx,
+        value: trimValue(decl.value),
+        context: getCtx(),
       });
     } else if (prop.startsWith('$') && ast.dialect !== 'less') {
       symbols.push({
@@ -118,8 +134,8 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         uri,
         span: { start: decl.start, end: decl.end },
         nameSpan: decl.propertySpan,
-        value: decl.value,
-        context: ctx,
+        value: trimValue(decl.value),
+        context: getCtx(),
       });
     } else if (prop.startsWith('@') && ast.dialect === 'less') {
       symbols.push({
@@ -128,8 +144,8 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         uri,
         span: { start: decl.start, end: decl.end },
         nameSpan: decl.propertySpan,
-        value: decl.value,
-        context: ctx,
+        value: trimValue(decl.value),
+        context: getCtx(),
       });
     } else if (prop.toLowerCase() === 'composes') {
       // CSS Modules: `composes: foo bar from './other.module.css';`
@@ -156,18 +172,18 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
             uri,
             span: { start: decl.start, end: decl.end },
             nameSpan: { start: idx, end: idx + token.length },
-            context: ctx,
+            context: getCtx(),
           });
         }
       }
     }
 
     if (decl.nestedBody) {
-      visitStatements(decl.nestedBody, selectorChain, atContext);
+      visitStatements(decl.nestedBody, selectorChain, atContext, depth + 1);
     }
   }
 
-  function handleRule(rule: Rule, selectorChain: string[], atContext: string[]): void {
+  function handleRule(rule: Rule, selectorChain: string[], atContext: string[], depth: number): void {
     const selText = src.slice(rule.selectorSpan.start, rule.selectorSpan.end);
     const maskedSel = maskAttributeSelectors(selText);
     const nextChain = [...selectorChain, rule.selector];
@@ -178,13 +194,18 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
     const getPreview = (): string | undefined => {
       if (cachedPreview !== null) return cachedPreview || undefined;
       const parts: string[] = [];
+      let total = 0;
       for (const s of rule.body) {
         if (s.kind === 'Declaration' && !s.nestedBody) {
-          parts.push(`${s.property}: ${s.value};`);
+          const val = s.value.length > MAX_PREVIEW_VAL_LEN ? `${s.value.slice(0, MAX_PREVIEW_VAL_LEN)}...` : s.value;
+          const entry = `${s.property}: ${val};`;
+          if (total + entry.length > MAX_PREVIEW_LEN && parts.length > 0) break;
+          parts.push(entry);
+          total += entry.length + 1;
           if (parts.length === 4) break;
         }
       }
-      cachedPreview = parts.join(' ');
+      cachedPreview = parts.join(' ').slice(0, MAX_PREVIEW_LEN);
       return cachedPreview || undefined;
     };
 
@@ -235,10 +256,10 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
       }
     }
 
-    visitStatements(rule.body, nextChain, atContext);
+    visitStatements(rule.body, nextChain, atContext, depth + 1);
   }
 
-  function handleAtRule(at: AtRule, selectorChain: string[], atContext: string[]): void {
+  function handleAtRule(at: AtRule, selectorChain: string[], atContext: string[], depth: number): void {
     const name = at.name;
     const prelude = at.prelude;
 
@@ -293,7 +314,7 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         }
       }
       if (at.body) {
-        visitStatements(at.body, selectorChain, [...atContext, `@layer ${prelude}`.trim()]);
+        visitStatements(at.body, selectorChain, [...atContext, `@layer ${prelude}`.trim()], depth + 1);
       }
       return;
     }
@@ -343,13 +364,13 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
           params: m[2] ?? '()',
         });
       }
-      if (at.body) visitStatements(at.body, selectorChain, [...atContext, `@${name} ${m?.[1] ?? ''}`.trim()]);
+      if (at.body) visitStatements(at.body, selectorChain, [...atContext, `@${name} ${m?.[1] ?? ''}`.trim()], depth + 1);
       return;
     }
 
     if (at.body) {
       const label = prelude ? `@${name} ${prelude}` : `@${name}`;
-      visitStatements(at.body, selectorChain, [...atContext, label]);
+      visitStatements(at.body, selectorChain, [...atContext, label], depth + 1);
     }
   }
 
