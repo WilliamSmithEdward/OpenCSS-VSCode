@@ -3,7 +3,7 @@
  * Covers CSS, SCSS, Less, PostCSS, plus cross-file HTML/JSX/TSX/Vue/Svelte/Astro/PHP adjacency.
  */
 import { existsSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { basename, dirname, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -395,13 +395,18 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       const doc = workspace.doc(document);
       const hits = workspace.service.definition(doc, offsetOf(doc, position));
       const out: vscode.Location[] = [];
+      const textCache = new Map<string, { src: string }>();
       for (const h of hits) {
         if (token.isCancellationRequested) return out;
-        const text = h.uri === doc.uri ? doc.src : await workspace.docTextByUri(h.uri);
-        if (token.isCancellationRequested) return out;
-        if (text !== undefined) {
-          out.push(new vscode.Location(vscode.Uri.parse(h.uri), rangeOf({ src: text }, h.span)));
+        let wrapper = textCache.get(h.uri);
+        if (!wrapper) {
+          const text = h.uri === doc.uri ? doc.src : await workspace.docTextByUri(h.uri);
+          if (token.isCancellationRequested) return out;
+          if (text === undefined) continue;
+          wrapper = h.uri === doc.uri ? doc : { src: text };
+          textCache.set(h.uri, wrapper);
         }
+        out.push(new vscode.Location(vscode.Uri.parse(h.uri), rangeOf(wrapper, h.span)));
       }
       return out;
     },
@@ -537,11 +542,17 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       workspace.flush();
       const syms = workspace.service.workspaceSymbols(query);
       const out: vscode.SymbolInformation[] = [];
+      const textCache = new Map<string, { src: string } | null>();
       for (const s of syms) {
         if (token.isCancellationRequested) return out;
-        const text = await workspace.docTextByUri(s.uri);
-        if (token.isCancellationRequested) return out;
-        const range = text !== undefined ? rangeOf({ src: text }, s.nameSpan) : new vscode.Range(0, 0, 0, 0);
+        let wrapper = textCache.get(s.uri);
+        if (wrapper === undefined) {
+          const text = await workspace.docTextByUri(s.uri);
+          if (token.isCancellationRequested) return out;
+          wrapper = text !== undefined ? { src: text } : null;
+          textCache.set(s.uri, wrapper);
+        }
+        const range = wrapper ? rangeOf(wrapper, s.nameSpan) : new vscode.Range(0, 0, 0, 0);
         const kind = s.kind === 'custom-property' || s.kind === 'scss-var' || s.kind === 'less-var'
           ? vscode.SymbolKind.Variable
           : s.kind === 'keyframes' ? vscode.SymbolKind.Event
@@ -730,9 +741,9 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         const trimmed = line.text.trim();
         if (!trimmed.includes(':') || !trimmed.endsWith(';') || trimmed.includes('{') || trimmed.includes('}')) return [];
         const formatted = formatCssRange(
-          document.getText(),
-          document.offsetAt(line.range.start),
-          document.offsetAt(line.range.end),
+          line.text,
+          0,
+          line.text.length,
           dialectForPath(document.uri.fsPath, document.languageId),
           { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
         );
@@ -865,11 +876,18 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         ? workspace.index.find('custom-property', ctx.token)
         : workspace.index.find('class', `.${ctx.token}`);
       const out: vscode.Location[] = [];
+      const textCache = new Map<string, { src: string }>();
       for (const d of defs) {
         if (token.isCancellationRequested) return out;
-        const text = await workspace.docTextByUri(d.uri);
-        if (token.isCancellationRequested) return out;
-        if (text !== undefined) out.push(new vscode.Location(vscode.Uri.parse(d.uri), rangeOf({ src: text }, d.nameSpan)));
+        let wrapper = textCache.get(d.uri);
+        if (!wrapper) {
+          const text = await workspace.docTextByUri(d.uri);
+          if (token.isCancellationRequested) return out;
+          if (text === undefined) continue;
+          wrapper = { src: text };
+          textCache.set(d.uri, wrapper);
+        }
+        out.push(new vscode.Location(vscode.Uri.parse(d.uri), rangeOf(wrapper, d.nameSpan)));
       }
       return out;
     },
@@ -980,14 +998,23 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     let count = 0;
     for (const uri of uris) {
       if (workspace.excluded(uri)) continue;
-      const st = await stat(uri.fsPath).catch(() => undefined);
-      if (!st || st.size > maxSize) continue;
-      const src = await readFile(uri.fsPath, 'utf8').catch(() => undefined);
-      if (src === undefined) continue;
-      const formatted = formatCss(src, dialectForPath(uri.fsPath));
-      if (formatted && formatted !== src) {
-        await writeFile(uri.fsPath, formatted, 'utf8');
-        count++;
+      try {
+        const fh = await open(uri.fsPath, 'r+');
+        try {
+          const st = await fh.stat();
+          if (st.size > maxSize) continue;
+          const src = await fh.readFile('utf8');
+          const formatted = formatCss(src, dialectForPath(uri.fsPath));
+          if (formatted && formatted !== src) {
+            await fh.truncate(0);
+            await fh.write(formatted, 0, 'utf8');
+            count++;
+          }
+        } finally {
+          await fh.close();
+        }
+      } catch {
+        // Unreadable or read-only file
       }
     }
     void vscode.window.showInformationMessage(vscode.l10n.t('Formatted {0} stylesheet(s).', count));

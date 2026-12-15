@@ -27,10 +27,16 @@ export function registerMove(workspace: Workspace): vscode.Disposable[] {
         }
 
         const wsEdit = new vscode.WorkspaceEdit();
+        const textCache = new Map<string, { src: string }>();
         for (const edit of edits) {
-          const text = await workspace.docTextByUri(edit.uri);
-          if (text === undefined) continue;
-          wsEdit.replace(vscode.Uri.parse(edit.uri), rangeOf({ src: text }, edit.span), edit.newText);
+          let wrapper = textCache.get(edit.uri);
+          if (!wrapper) {
+            const text = await workspace.docTextByUri(edit.uri);
+            if (text === undefined) continue;
+            wrapper = { src: text };
+            textCache.set(edit.uri, wrapper);
+          }
+          wsEdit.replace(vscode.Uri.parse(edit.uri), rangeOf(wrapper, edit.span), edit.newText);
         }
         await vscode.workspace.applyEdit(wsEdit);
       }

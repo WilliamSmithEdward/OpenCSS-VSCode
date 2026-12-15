@@ -2,7 +2,7 @@
  * Keeps the core CSS / SCSS / Less index synchronized with workspace stylesheets
  * and open unsaved editors. Keyed by `uri.toString()` (never `uri.path`).
  */
-import { open, stat } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import type { Span } from './core/ast';
 import { globToRegExp, matchesAny } from './core/glob';
@@ -18,6 +18,7 @@ const CANDIDATE_BATCH = 32;
 const MAX_DISK_CACHE_ENTRIES = 64;
 const MAX_DISK_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_SINGLE_CACHED_DOC_BYTES = 1_000_000;
+const MAX_OPEN_PARSE_BYTES = 4_000_000;
 const MAX_EXCLUDE_CACHE_ENTRIES = 16;
 const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss}';
 const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss']);
@@ -272,13 +273,28 @@ export class Workspace implements vscode.Disposable {
     }
     const src = document.getText();
     const dialect = dialectForPath(document.uri.fsPath, document.languageId);
-    const doc = openDoc(key, src, dialect);
+    const openLimit = Math.max(this.maxFileSize(document.uri) * 4, MAX_OPEN_PARSE_BYTES);
+    // Avoid lexing/parsing multi-MB generated bundles into V8 heap when opened in the editor.
+    const doc: Doc = src.length > openLimit
+      ? {
+          uri: key,
+          dialect,
+          src,
+          ast: { kind: 'Stylesheet', dialect, body: [], start: 0, end: 0 },
+          tokens: [{ kind: 'eof', start: 0, end: 0, text: '' }],
+          comments: [],
+          errors: [],
+          info: { uri: key, dialect, symbols: [], imports: [] },
+        }
+      : openDoc(key, src, dialect);
     if (!document.isClosed && !this.disposed) {
       this.openDocs.set(key, { version: document.version, doc });
-      this.index.set(doc.info);
-      this.words.set(key, wordFilter(src));
-      if (document.uri.scheme === 'file') {
-        this.diskDocs.set(key, { fsPath: document.uri.fsPath, info: doc.info });
+      if (src.length <= openLimit) {
+        this.index.set(doc.info);
+        this.words.set(key, wordFilter(src));
+        if (document.uri.scheme === 'file') {
+          this.diskDocs.set(key, { fsPath: document.uri.fsPath, info: doc.info });
+        }
       }
     }
     return doc;
@@ -369,10 +385,10 @@ export class Workspace implements vscode.Disposable {
 
   private async readBoundedText(fsPath: string, maxSize: number): Promise<string | undefined> {
     try {
-      const st = await stat(fsPath);
-      if (st.size > maxSize) return undefined;
       const fh = await open(fsPath, 'r');
       try {
+        const st = await fh.stat();
+        if (st.size > maxSize) return undefined;
         const buf = await fh.readFile();
         return utf8Decoder.decode(buf);
       } finally {

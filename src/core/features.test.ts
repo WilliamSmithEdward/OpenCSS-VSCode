@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties } from './actions';
 import { checkDoc } from './checks';
-import { contrastRatio, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
+import { contrastRatio, findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
 import { formatCss } from './format';
+import { globToRegExp } from './glob';
 import { Index } from './index';
 import { markupContextAt } from './markup';
 import { computeMoveEdits } from './move';
@@ -202,5 +203,28 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const bf = wordFilter('.sm\\:grid-cols-2 { width: 50%; }');
     expect(mayMention(bf, 'sm\\:grid-cols-2')).toBe(true);
     expect(mayMention(bf, 'nonexistent-token-xyz')).toBe(false);
+  });
+
+  it('guards against exponential nesting, deep formatter braces, glob ReDoS, and huge color values', () => {
+    // 1. Exponential Cartesian + `&` expansion stays bounded
+    const expChain = ['.a, .b, .c, .d', ...Array.from({ length: 12 }, () => '& &, & + &')];
+    const resolved = resolveNestedSelector(expChain);
+    expect(resolved.length).toBeLessThanOrEqual(4096);
+
+    // 2. Deeply nested braces stay linear (capped indent depth) rather than quadratic
+    const deepCss = '{'.repeat(500) + 'color: red;' + '}'.repeat(500);
+    const formatted = formatCss(deepCss);
+    expect(formatted).toBeDefined();
+    expect(formatted!.length).toBeLessThan(150_000);
+
+    // 3. Repeated `**/` globs collapse cleanly without ReDoS
+    const re = globToRegExp('**/**/**/**/**/**/**/*.css');
+    const t0 = performance.now();
+    expect(re.test('a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z.txt')).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(50);
+
+    // 4. Huge data URI values skip color scanning
+    const hugeUri = `url("data:image/svg+xml,${'#fff '.repeat(5000)}")`;
+    expect(findColorsInValue(hugeUri, 0)).toEqual([]);
   });
 });
