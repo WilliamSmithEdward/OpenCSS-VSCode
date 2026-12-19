@@ -2,6 +2,10 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.0.3
+
+- Automated OIDC Trusted Publishing in CI to both the Visual Studio Code Marketplace and Open VSX (publishing the exact scanned and SLSA-attested `.vsix` from each release).
+
 ## 1.0.2
 
 - **Stability & crash hardening**: Prevent Extension Host `EPIPE` crashes in external tool runners (`prettier`/`biome`/`stylelint`), track and kill active child processes on deactivate, sanitize invalid `opencss.rootFontSize` values, and handle stale/deleted files gracefully in the Token Explorer.
