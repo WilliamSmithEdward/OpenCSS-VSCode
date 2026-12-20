@@ -399,16 +399,21 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
       const ownerTpl = [...atContext].reverse().find((c) => c.startsWith('@template '))?.slice('@template '.length);
       const cleanName = prelude.trim();
       if (cleanName) {
-        const idx = src.indexOf(cleanName, at.preludeSpan.start);
         const kind: CssSymbolKind = name === 'slot' ? 'sf-slot' : name === 'variant' ? 'sf-variant' : 'sf-block';
-        symbols.push({
-          kind,
-          name: cleanName,
-          uri,
-          span: { start: at.start, end: at.end },
-          nameSpan: idx >= 0 ? { start: idx, end: idx + cleanName.length } : at.preludeSpan,
-          context: ownerTpl,
-        });
+        const names = name === 'variant' && cleanName.includes('+')
+          ? cleanName.split('+').map((s) => s.trim()).filter(Boolean)
+          : [cleanName];
+        for (const n of names) {
+          const idx = src.indexOf(n, at.preludeSpan.start);
+          symbols.push({
+            kind,
+            name: n,
+            uri,
+            span: { start: at.start, end: at.end },
+            nameSpan: idx >= 0 ? { start: idx, end: idx + n.length } : at.preludeSpan,
+            context: ownerTpl,
+          });
+        }
       }
       // Also index sub-variants inside grouped `@variant tone { subtle { ... } }`
       if (name === 'variant' && at.body) {

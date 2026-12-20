@@ -677,6 +677,70 @@ export class Service {
       }));
     }
 
+    // 2c-2. StarfallCSS `@block ` inside `@template child extends parent` -> parent `@block` names
+    if (doc.dialect === 'starfall' && /@block\s+[a-zA-Z0-9_-]*$/.test(beforeCursor)) {
+      const enclosingTpl = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule' && n.name === 'template');
+      if (enclosingTpl) {
+        const extMatch = /\bextends\s+([a-zA-Z0-9_,\s-]+)/.exec(enclosingTpl.prelude);
+        if (extMatch) {
+          const parents = extMatch[1].split(',').map((s) => s.trim()).filter(Boolean);
+          const visited = new Set<string>(parents);
+          const queue = [...parents];
+          for (let hop = 0; hop < 6 && queue.length > 0; hop++) {
+            const cur = queue.shift()!;
+            const ws = this.index.find('sf-template', cur)[0];
+            if (ws?.syntax) {
+              for (const p of ws.syntax.split(',').map((s) => s.trim()).filter(Boolean)) {
+                if (!visited.has(p)) { visited.add(p); queue.push(p); }
+              }
+            }
+            const ui = STARFALL_UI_MAP.get(cur);
+            if (ui?.extends && !visited.has(ui.extends)) { visited.add(ui.extends); queue.push(ui.extends); }
+          }
+          const out: CompletionEntry[] = [];
+          const seen = new Set<string>();
+          for (const pName of visited) {
+            for (const b of this.index.allOfKind('sf-block')) {
+              if (b.context === pName && !seen.has(b.name)) {
+                seen.add(b.name);
+                out.push({ label: b.name, kind: 'keyword', detail: `@block from ${pName}` });
+              }
+            }
+            const ui = STARFALL_UI_MAP.get(pName);
+            if (ui?.blocks) {
+              for (const bn of ui.blocks) {
+                if (!seen.has(bn)) {
+                  seen.add(bn);
+                  out.push({ label: bn, kind: 'keyword', detail: `@block from ${ui.name}` });
+                }
+              }
+            }
+          }
+          if (out.length > 0) return out;
+        }
+      }
+    }
+
+    // 2c-3. StarfallCSS `@default ` inside `@template` -> enclosing/inherited `@variant` names
+    if (doc.dialect === 'starfall' && /@default\s+[^;]*$/.test(beforeCursor)) {
+      const enclosingTpl = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule' && n.name === 'template');
+      if (enclosingTpl) {
+        const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(enclosingTpl.prelude);
+        if (m) {
+          const tplName = m[1];
+          const out: CompletionEntry[] = [];
+          const seen = new Set<string>();
+          for (const v of this.index.allOfKind('sf-variant')) {
+            if ((v.context === tplName || v.context?.startsWith(`${tplName} (`)) && !seen.has(v.name)) {
+              seen.add(v.name);
+              out.push({ label: v.name, kind: 'value', detail: `@variant of ${tplName}` });
+            }
+          }
+          if (out.length > 0) return out;
+        }
+      }
+    }
+
     // 2d. StarfallCSS `@apply ` -> canonical utilities & modifiers
     if (doc.dialect === 'starfall' && /@apply\s+[^;]*$/.test(beforeCursor)) {
       const out: CompletionEntry[] = [];

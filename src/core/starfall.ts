@@ -32,6 +32,8 @@ export interface StarfallUiTemplateInfo {
   extends?: string;
   variants: readonly string[];
   slots: readonly string[];
+  blocks?: readonly string[];
+  vars?: readonly string[];
   description: string;
 }
 
@@ -173,23 +175,23 @@ export const STARFALL_PIPE_MAP: ReadonlyMap<string, StarfallPipeInfo> = new Map(
 );
 
 export const STARFALL_UI_TEMPLATES: readonly StarfallUiTemplateInfo[] = [
-  { name: 'ui-btn', variants: ['primary', 'accent', 'ghost', 'outline', 'danger', 'xs', 'sm', 'lg', 'icon'], slots: [], description: 'Accessible button primitive with hover, active, disabled, and `aria-busy="true"` states.' },
-  { name: 'ui-card', params: '(pad, radius)', variants: ['glass', 'interactive'], slots: ['header', 'footer'], description: 'Surface card with `layout`, `surface`, and `motion` blocks plus `@header`/`@footer` slots.' },
-  { name: 'ui-spotlight', extends: 'ui-card', variants: ['glass', 'interactive'], slots: ['header', 'footer'], description: 'Cursor-tracking OKLab beam card using `@vars { $mx; $my; }` + `sf.pointer(el)`.' },
+  { name: 'ui-btn', variants: ['primary', 'accent', 'ghost', 'outline', 'danger', 'xs', 'sm', 'lg', 'icon'], slots: [], blocks: ['layout', 'surface'], description: 'Accessible button primitive with hover, active, disabled, and `aria-busy="true"` states.' },
+  { name: 'ui-card', params: '(pad, radius)', variants: ['glass', 'interactive'], slots: ['header', 'footer'], blocks: ['layout', 'surface', 'motion'], description: 'Surface card with `layout`, `surface`, and `motion` blocks plus `@header`/`@footer` slots.' },
+  { name: 'ui-spotlight', extends: 'ui-card', variants: ['glass', 'interactive'], slots: ['header', 'footer'], blocks: ['layout', 'surface', 'motion'], vars: ['$mx', '$my'], description: 'Cursor-tracking OKLab beam card using `@vars { $mx; $my; }` + `sf.pointer(el)`.' },
   { name: 'ui-badge', variants: ['primary', 'accent', 'success', 'warning', 'danger'], slots: [], description: 'Compact pill status chip (`nowrap-text shrink:0`).' },
   { name: 'ui-input', variants: [], slots: [], description: 'Text input with focus ring and automatic `aria-invalid="true"` danger state.' },
   { name: 'ui-select', extends: 'ui-input', variants: [], slots: [], description: 'Styled native `<select>` inheriting `ui-input` with custom chevron.' },
   { name: 'ui-textarea', extends: 'ui-input', variants: [], slots: [], description: 'Styled resizable `<textarea>` inheriting `ui-input`.' },
   { name: 'ui-checkbox', variants: [], slots: [], description: 'Pure-CSS accessible checkbox with animated checkmark.' },
   { name: 'ui-table', variants: ['striped', 'compact'], slots: ['th', 'td'], description: 'Donut-scoped table primitive for `<table data-sf="ui-table">`.' },
-  { name: 'ui-progress', variants: ['sm', 'lg', 'success', 'warning', 'danger'], slots: ['bar'], description: 'Reactive progress bar driven by `@vars { $value: 50%; }`.' },
+  { name: 'ui-progress', variants: ['sm', 'lg', 'success', 'warning', 'danger'], slots: ['bar'], vars: ['$value'], description: 'Reactive progress bar driven by `@vars { $value: 50%; }`.' },
   { name: 'ui-accordion', variants: [], slots: ['summary', 'trigger', 'chevron', 'panel'], description: 'Zero-JS disclosure accordion for native `<details>` or `aria-expanded`.' },
   { name: 'ui-tabs', variants: [], slots: ['list', 'tab', 'panel'], description: 'Tablist primitive auto-highlighting `@tab` on `aria-selected="true"` or `data-state="active"`.' },
   { name: 'ui-alert', variants: ['success', 'warning', 'danger'], slots: ['icon', 'title', 'body'], description: 'Semantic status callout with tinted `@icon`.' },
   { name: 'ui-avatar', variants: ['sm', 'lg', 'ring'], slots: [], description: 'Circular monogram or avatar frame.' },
   { name: 'ui-switch', variants: [], slots: [], description: 'Pure-CSS toggle switch for `<input type="checkbox" role="switch">`.' },
   { name: 'ui-popover', variants: [], slots: [], description: 'Native HTML5 `[popover]` card with `@starting-style` entrance.' },
-  { name: 'ui-dialog', variants: ['sm', 'lg', 'xl', 'full', 'drawer', 'sheet', 'glass', 'danger'], slots: ['header', 'body', 'footer'], description: 'Native `<dialog>` modal/drawer/sheet with scrollable `@body` and frosted `::backdrop`.' },
+  { name: 'ui-dialog', variants: ['sm', 'lg', 'xl', 'full', 'drawer', 'sheet', 'glass', 'danger'], slots: ['header', 'body', 'footer'], blocks: ['layout', 'surface', 'motion'], description: 'Native `<dialog>` modal/drawer/sheet with scrollable `@body` and frosted `::backdrop`.' },
   { name: 'ui-toast-stack', variants: ['top-right', 'top-center', 'bottom-center', 'bottom-left'], slots: [], description: 'Fixed viewport toast stack container (default `bottom-right`).' },
   { name: 'ui-toast', variants: ['glass', 'primary', 'success', 'warning', 'danger'], slots: ['icon', 'title', 'body', 'action', 'close'], description: 'Stacked notification card with `@starting-style` entrance and smooth close transition.' },
   { name: 'ui-tooltip', variants: ['bottom', 'left', 'right', 'tip-accent', 'rich'], slots: [], description: 'Zero-JS hover/focus tooltip (`data-tooltip="..."`) with programmatic `sf.tooltip()` support.' },
@@ -642,4 +644,24 @@ export function findDataSfContrastIssue(attrValue: string, attrValueStart: numbe
     };
   }
   return undefined;
+}
+
+const DATA_SF_DIAG_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+/** Finds all `bg:primary` + `text:white` WCAG 2.1 AA contrast issues across static `data-sf` attributes in a markup file. */
+export function findAllDataSfContrastIssues(src: string): { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] {
+  if (src.length > 2_000_000 || !src.includes('data-sf') || !src.includes('bg:primary')) return [];
+  const out: { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] = [];
+  DATA_SF_DIAG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = DATA_SF_DIAG_RE.exec(src)) !== null) {
+    if (out.length >= 200) break;
+    const content = m[1] ?? m[2] ?? '';
+    if (!content.includes('bg:primary') || !content.includes('text:white')) continue;
+    const quoteIdx = m[1] !== undefined ? m[0].indexOf('"') : m[0].indexOf("'");
+    const contentStart = m.index + quoteIdx + 1;
+    const issue = findDataSfContrastIssue(content, contentStart);
+    if (issue) out.push(issue);
+  }
+  return out;
 }
