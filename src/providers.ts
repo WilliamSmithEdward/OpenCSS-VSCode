@@ -22,6 +22,10 @@ import {
   openDoc, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES, type CompletionEntry, type Doc, type OutlineSymbol,
 } from './core/service';
 import { resolveNestedSelector } from './core/specificity';
+import {
+  explainDataSfToken, findDataSfContrastIssue, parseDataSfTokens,
+  STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
+} from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
 import type { ToolsController } from './tools';
 import { isStyleLanguage, offsetOf, rangeOf, type Workspace } from './workspace';
@@ -31,6 +35,7 @@ export const STYLE_SELECTOR: vscode.DocumentSelector = [
   { language: 'scss' },
   { language: 'less' },
   { language: 'postcss' },
+  { language: 'starfall' },
 ];
 
 export const MARKUP_SELECTOR: vscode.DocumentSelector = [
@@ -41,6 +46,10 @@ export const MARKUP_SELECTOR: vscode.DocumentSelector = [
   { language: 'svelte' },
   { language: 'astro' },
   { language: 'php' },
+  { language: 'twig' },
+  { language: 'blade' },
+  { language: 'javascript' },
+  { language: 'typescript' },
 ];
 
 const LEGEND = new vscode.SemanticTokensLegend(
@@ -368,7 +377,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         });
       },
     },
-    ':', '-', '@', '$', '%', '(', ' ', "'", '"', '/',
+    ':', '-', '@', '$', '%', '(', ' ', "'", '"', '/', '|',
   );
 
   const signatureProvider = vscode.languages.registerSignatureHelpProvider(
@@ -480,8 +489,8 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     },
     provideColorPresentations(color, context) {
       const text = context.document.getText(context.range);
-      // Do not overwrite `var(--token)` or `color-mix(...)` with a literal color when dragging picker
-      if (text.startsWith('--') || text.toLowerCase().startsWith('color-mix(')) return [];
+      // Do not overwrite `var(--token)`, Starfall `$tokens`, or `color-mix(...)` with a literal color when dragging picker
+      if (text.startsWith('--') || text.startsWith('$') || text.toLowerCase().startsWith('color-mix(')) return [];
       const rgba = { r: color.red, g: color.green, b: color.blue, a: color.alpha };
       return [
         new vscode.ColorPresentation(formatHex(rgba)),
@@ -815,6 +824,83 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         if (!ctx) return [];
         workspace.flush();
         const prefix = ctx.token.toLowerCase();
+        if (ctx.kind === 'starfall') {
+          const items: vscode.CompletionItem[] = [];
+          const seen = new Set<string>();
+          const pushItem = (label: string, kind: vscode.CompletionItemKind, detail?: string, doc?: string, sortText?: string): void => {
+            if (seen.has(label) || items.length >= MAX_MARKUP_COMPLETIONS) return;
+            if (prefix && !label.toLowerCase().includes(prefix)) return;
+            seen.add(label);
+            const item = new vscode.CompletionItem(label, kind);
+            if (detail) item.detail = detail;
+            if (doc) item.documentation = new vscode.MarkdownString(doc);
+            if (sortText) item.sortText = sortText;
+            items.push(item);
+          };
+
+          const existingTokens = ctx.attrValue ? parseDataSfTokens(ctx.attrValue, 0) : [];
+          const activeTemplates = new Set<string>();
+          for (const t of existingTokens) {
+            if (workspace.index.find('sf-template', t.base).length > 0 || STARFALL_UI_MAP.has(t.base)) {
+              activeTemplates.add(t.base);
+            }
+          }
+          const expanded = new Set(activeTemplates);
+          const queue = [...activeTemplates];
+          for (let step = 0; step < 6 && queue.length > 0; step++) {
+            const cur = queue.shift()!;
+            const ws = workspace.index.find('sf-template', cur)[0];
+            if (ws?.syntax) {
+              for (const p of ws.syntax.split(',').map((s) => s.trim()).filter(Boolean)) {
+                if (!expanded.has(p)) { expanded.add(p); queue.push(p); }
+              }
+            }
+            const ui = STARFALL_UI_MAP.get(cur);
+            if (ui?.extends && !expanded.has(ui.extends)) {
+              expanded.add(ui.extends);
+              queue.push(ui.extends);
+            }
+          }
+
+          if (prefix.startsWith('@')) {
+            for (const s of workspace.index.allOfKind('sf-slot')) {
+              pushItem(`@${s.name}`, vscode.CompletionItemKind.Field, s.context ? `@slot in ${s.context}` : 'Starfall @slot', undefined, `0_${s.name}`);
+            }
+            for (const ui of STARFALL_UI_TEMPLATES) {
+              for (const slot of ui.slots) {
+                pushItem(`@${slot}`, vscode.CompletionItemKind.Field, `@slot of ${ui.name}`, ui.description, `1_${slot}`);
+              }
+            }
+          } else {
+            for (const tplName of expanded) {
+              for (const v of workspace.index.allOfKind('sf-variant')) {
+                if (v.context === tplName || v.context?.startsWith(`${tplName} (`)) {
+                  pushItem(v.name, vscode.CompletionItemKind.EnumMember, `@variant of ${tplName}`, undefined, `0_v_${v.name}`);
+                }
+              }
+              const ui = STARFALL_UI_MAP.get(tplName);
+              if (ui) {
+                for (const v of ui.variants) {
+                  pushItem(v, vscode.CompletionItemKind.EnumMember, `variant of ${ui.name}`, ui.description, `0_v_${v}`);
+                }
+              }
+            }
+            for (const name of workspace.index.namesOf('sf-template')) {
+              const def = workspace.index.find('sf-template', name)[0];
+              pushItem(name, vscode.CompletionItemKind.Class, `@template ${name}${def?.params ?? ''}`, undefined, `1_t_${name}`);
+            }
+            for (const ui of STARFALL_UI_TEMPLATES) {
+              pushItem(ui.name, vscode.CompletionItemKind.Class, `starfall:ui ${ui.params ?? ''}`.trim(), ui.description, `1_u_${ui.name}`);
+            }
+            for (const u of STARFALL_UTILITIES) {
+              pushItem(u.token, vscode.CompletionItemKind.Value, u.category, `\`${u.css}\``, `2_${u.token}`);
+            }
+          }
+          for (const m of STARFALL_MODIFIERS) {
+            pushItem(m.prefix, vscode.CompletionItemKind.Keyword, `@layer ${m.layer}`, m.description, `3_${m.prefix}`);
+          }
+          return new vscode.CompletionList(items, items.length >= MAX_MARKUP_COMPLETIONS);
+        }
         if (ctx.kind === 'custom-property') {
           const items: vscode.CompletionItem[] = [];
           let isIncomplete = false;
@@ -843,7 +929,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         return new vscode.CompletionList(items, isIncomplete);
       },
     },
-    '"', "'", ' ', '-',
+    '"', "'", '`', ' ', '-', '@', ':', '|',
   );
 
   const markupHover = vscode.languages.registerHoverProvider(MARKUP_SELECTOR, {
@@ -853,6 +939,21 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       if (!ctx || !ctx.token) return undefined;
       workspace.flush();
       const range = new vscode.Range(document.positionAt(baseOffset + ctx.start), document.positionAt(baseOffset + ctx.end));
+      if (ctx.kind === 'starfall') {
+        const parsedTokens = ctx.attrValue !== undefined && ctx.attrStart !== undefined
+          ? parseDataSfTokens(ctx.attrValue, baseOffset + ctx.attrStart)
+          : parseDataSfTokens(ctx.token, baseOffset + ctx.start);
+        const absPos = document.offsetAt(position);
+        const hit = parsedTokens.find((t) => absPos >= t.start && absPos <= t.end) ?? parsedTokens[0];
+        if (!hit) return undefined;
+        const info = explainDataSfToken(hit, workspace.index);
+        if (info.layer === 'unknown') return undefined;
+        const hitRange = new vscode.Range(document.positionAt(hit.start), document.positionAt(hit.end));
+        return new vscode.Hover(
+          new vscode.MarkdownString(`\`\`\`css\n/* @layer ${info.layer} */\n${hit.raw}\n\`\`\`\n\n${info.detail}`),
+          hitRange,
+        );
+      }
       if (ctx.kind === 'custom-property') {
         const { primary } = workspace.index.resolveCustomProperty(ctx.token);
         if (!primary) return undefined;
@@ -874,9 +975,24 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       const { ctx } = markupWindowAt(document, position);
       if (!ctx || !ctx.token) return [];
       workspace.flush();
-      const defs = ctx.kind === 'custom-property'
-        ? workspace.index.find('custom-property', ctx.token)
-        : workspace.index.find('class', `.${ctx.token}`);
+      let defs: readonly import('./core/symbols').CssSymbol[];
+      if (ctx.kind === 'starfall') {
+        const parsedTokens = ctx.attrValue !== undefined && ctx.attrStart !== undefined
+          ? parseDataSfTokens(ctx.attrValue, ctx.attrStart)
+          : parseDataSfTokens(ctx.token, 0);
+        const hit = parsedTokens.find((t) => t.raw === ctx.token || t.base === ctx.token) ?? parsedTokens[0];
+        const base = hit?.base ?? ctx.token;
+        if (base.startsWith('@')) {
+          defs = workspace.index.find('sf-slot', base.slice(1));
+        } else {
+          defs = workspace.index.find('sf-template', base);
+          if (defs.length === 0) defs = workspace.index.find('sf-variant', base);
+        }
+      } else {
+        defs = ctx.kind === 'custom-property'
+          ? workspace.index.find('custom-property', ctx.token)
+          : workspace.index.find('class', `.${ctx.token}`);
+      }
       const out: vscode.Location[] = [];
       const textCache = new Map<string, { src: string }>();
       for (const d of defs) {
@@ -893,6 +1009,57 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
       return out;
     },
+  });
+
+  const markupCodeAction = vscode.languages.registerCodeActionsProvider(MARKUP_SELECTOR, {
+    provideCodeActions(document, range) {
+      if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
+      const { ctx, baseOffset } = markupWindowAt(document, range.start);
+      if (!ctx || ctx.kind !== 'starfall' || !ctx.attrValue || ctx.attrStart === undefined) return [];
+      const issue = findDataSfContrastIssue(ctx.attrValue, baseOffset + ctx.attrStart);
+      if (!issue) return [];
+      const fix = new vscode.CodeAction(
+        vscode.l10n.t('Replace `bg:primary` + `text:white` with WCAG AA `bg:brand text:on-brand`'),
+        vscode.CodeActionKind.QuickFix,
+      );
+      fix.isPreferred = true;
+      const wsEdit = new vscode.WorkspaceEdit();
+      wsEdit.replace(document.uri, new vscode.Range(document.positionAt(issue.bgSpan.start), document.positionAt(issue.bgSpan.end)), 'bg:brand');
+      wsEdit.replace(document.uri, new vscode.Range(document.positionAt(issue.textSpan.start), document.positionAt(issue.textSpan.end)), 'text:on-brand');
+      fix.edit = wsEdit;
+      return [fix];
+    },
+  }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] });
+
+  const starfallExplainCmd = vscode.commands.registerCommand('opencss.starfallExplain', async () => {
+    let attrText: string | undefined;
+    const ed = vscode.window.activeTextEditor;
+    if (ed) {
+      const { ctx } = markupWindowAt(ed.document, ed.selection.active);
+      if (ctx?.kind === 'starfall' && ctx.attrValue) attrText = ctx.attrValue;
+    }
+    if (!attrText) {
+      attrText = await vscode.window.showInputBox({
+        prompt: vscode.l10n.t('Enter a StarfallCSS data-sf attribute string to explain'),
+        placeHolder: 'ui-btn primary lg | px:8 hover:(lift ring:accent)',
+      });
+    }
+    if (!attrText) return;
+    workspace.flush();
+    const tokens = parseDataSfTokens(attrText, 0);
+    if (tokens.length === 0) return;
+    const items = tokens.map((t) => {
+      const ex = explainDataSfToken(t, workspace.index);
+      return {
+        label: ex.token,
+        description: `@layer ${ex.layer}`,
+        detail: ex.detail.replace(/`/g, ''),
+      };
+    });
+    await vscode.window.showQuickPick(items, {
+      title: vscode.l10n.t('StarfallCSS Token & @layer Breakdown'),
+      placeHolder: attrText,
+    });
   });
 
   // Commands
@@ -1057,6 +1224,8 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     markupCompletion,
     markupHover,
     markupDefinition,
+    markupCodeAction,
+    starfallExplainCmd,
     sortCmd,
     convertPxRemCmd,
     organizeImportsCmd,

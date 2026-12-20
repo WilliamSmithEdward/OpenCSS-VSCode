@@ -6,13 +6,18 @@
  */
 
 export interface MarkupContext {
-  kind: 'class' | 'custom-property';
+  kind: 'class' | 'custom-property' | 'starfall';
   token: string;
   start: number;
   end: number;
+  /** Full `data-sf` / `sf(...)` attribute string when `kind === 'starfall'`. */
+  attrValue?: string;
+  attrStart?: number;
 }
 
 const CLASS_ATTR_RE = /\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
+const DATA_SF_ATTR_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
+const SF_CALL_RE = /\bsf(?:\.create)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]*)/g;
 
 export function markupContextAt(src: string, offset: number): MarkupContext | undefined {
@@ -32,12 +37,41 @@ export function markupContextAt(src: string, offset: number): MarkupContext | un
     }
   }
 
-  // Check if cursor is inside a class="..." or className="..." attribute
   // Scan a bounded window around offset for O(1) latency on huge files
   const winStart = Math.max(0, offset - 512);
   const winEnd = Math.min(src.length, offset + 512);
   const win = src.slice(winStart, winEnd);
 
+  // 1. StarfallCSS `data-sf="..."` attribute or `sf('...')` / `sf.create('...')` call
+  for (const re of [DATA_SF_ATTR_RE, SF_CALL_RE]) {
+    re.lastIndex = 0;
+    let sm: RegExpExecArray | null;
+    while ((sm = re.exec(win)) !== null) {
+      const content = sm[1] ?? sm[2] ?? sm[3] ?? sm[4] ?? sm[5] ?? '';
+      const quoteIdx = Math.max(sm[0].indexOf('"'), sm[0].indexOf("'"), sm[0].indexOf('`'));
+      const contentRelStart = quoteIdx >= 0 ? quoteIdx + 1 : sm[0].indexOf(content);
+      const absContentStart = winStart + sm.index + contentRelStart;
+      const absContentEnd = absContentStart + content.length;
+      if (offset < absContentStart || offset > absContentEnd) continue;
+
+      const rel = offset - absContentStart;
+      let tokStart = rel;
+      while (tokStart > 0 && !/[\s|()]/.test(content[tokStart - 1])) tokStart--;
+      let tokEnd = rel;
+      while (tokEnd < content.length && !/[\s|()]/.test(content[tokEnd])) tokEnd++;
+      const token = content.slice(tokStart, tokEnd);
+      return {
+        kind: 'starfall',
+        token,
+        start: absContentStart + tokStart,
+        end: absContentStart + tokEnd,
+        attrValue: content,
+        attrStart: absContentStart,
+      };
+    }
+  }
+
+  // 2. Check if cursor is inside a class="..." or className="..." attribute
   CLASS_ATTR_RE.lastIndex = 0;
   let cm: RegExpExecArray | null;
   while ((cm = CLASS_ATTR_RE.exec(win)) !== null) {

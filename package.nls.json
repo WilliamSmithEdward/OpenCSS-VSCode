@@ -19,6 +19,8 @@
   "commands.formatFiles.title": "Format CSS Files...",
   "commands.organizeImports.title": "Organize @import / @use Statements",
   "commands.analyseWorkspace.title": "Analyse Workspace (Stylelint)",
+  "commands.starfallExplain.title": "StarfallCSS: Explain data-sf Attribute",
+  "commands.starfallCheck.title": "StarfallCSS: Check Workspace",
   "commands.copySelector.title": "Copy Resolved Selector",
   "commands.showDependencies.title": "Show Dependencies",
   "commands.showDependants.title": "Show Dependants",
@@ -54,5 +56,7 @@
   "configuration.Tools.stylelintCommand.description": "Custom Stylelint command override (trusted workspaces only).",
   "configuration.Tools.prettierCommand.description": "Custom Prettier command override (trusted workspaces only).",
   "configuration.Tools.biomeCommand.description": "Custom Biome command override (trusted workspaces only).",
-  "configuration.Tools.lightningcssCommand.description": "Custom Lightning CSS command override (trusted workspaces only)."
+  "configuration.Tools.lightningcssCommand.description": "Custom Lightning CSS command override (trusted workspaces only).",
+  "configuration.Tools.starfallCheck.description": "When to run the project's StarfallCSS CLI check (`starfall check`).",
+  "configuration.Tools.starfallCommand.description": "Custom StarfallCSS CLI command override (trusted workspaces only)."
 }

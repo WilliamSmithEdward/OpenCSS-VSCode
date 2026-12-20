@@ -1,0 +1,645 @@
+/**
+ * Pure, zero-dependency StarfallCSS specification tables and `data-sf` token parser/explainer.
+ * Covers `.sf.css` / `.sf` directives, `@state` selector mappings, `|` pipe filters,
+ * built-in `@import "starfall:ui";` primitives, canonical `data-sf` utilities/modifiers,
+ * 8-tier `@layer` cascade resolution, and WCAG 2.1 AA contrast checks.
+ */
+import type { Index } from './index';
+
+export interface StarfallDirectiveInfo {
+  name: string;
+  syntax: string;
+  description: string;
+}
+
+export interface StarfallStateInfo {
+  name: string;
+  selector: string;
+  description: string;
+}
+
+export interface StarfallPipeInfo {
+  name: string;
+  signature: string;
+  insertText: string;
+  output: string;
+  description: string;
+}
+
+export interface StarfallUiTemplateInfo {
+  name: string;
+  params?: string;
+  extends?: string;
+  variants: readonly string[];
+  slots: readonly string[];
+  description: string;
+}
+
+export interface StarfallUtilityInfo {
+  token: string;
+  category: string;
+  css: string;
+}
+
+export interface StarfallModifierInfo {
+  prefix: string;
+  layer: 'sf.states' | 'sf.overrides';
+  description: string;
+}
+
+export interface DataSfToken {
+  raw: string;
+  base: string;
+  start: number;
+  end: number;
+  modifiers: string[];
+  isOverride: boolean;
+  isSlot: boolean;
+  isVar: boolean;
+  isArbitrary: boolean;
+  hasParams: boolean;
+}
+
+export interface ExplainedStarfallToken {
+  token: string;
+  layer: 'sf.tokens' | 'sf.templates' | 'sf.slots' | 'sf.variants' | 'sf.utilities' | 'sf.states' | 'sf.overrides' | 'unknown';
+  detail: string;
+}
+
+export function isStarfallPath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith('.sf.css') || lower.endsWith('.sf');
+}
+
+export const STARFALL_DIRECTIVES: readonly StarfallDirectiveInfo[] = [
+  { name: 'template', syntax: '@template name(params) extends parent { ... }', description: 'Declares a reusable Twig-style StarfallCSS component template emitted into `@layer sf.templates`.' },
+  { name: 'block', syntax: '@block name { ... }', description: 'Declares a named overridable section inside a `@template` or `@slot`.' },
+  { name: 'parent', syntax: '@parent;', description: 'Inherits the parent template\'s declarations for the current `@block` before appending overrides.' },
+  { name: 'slot', syntax: '@slot name { ... }', description: 'Declares a donut-scoped (`@scope`) child slot matching `data-sf="@name"` (and matching HTML tag for standard tags like `header`, `footer`, `th`, `td`, `summary`).' },
+  { name: 'variant', syntax: '@variant name { ... }', description: 'Declares a scoped, compound (`a + b`), or grouped variant emitted into `@layer sf.variants`.' },
+  { name: 'default', syntax: '@default variant;', description: 'Splices default variant(s) into `@layer sf.templates` so explicit `sf.variants` override cleanly.' },
+  { name: 'state', syntax: '@state name { ... }', description: 'Declares an interactive, ARIA, or Headless-UI state rule emitted into `@layer sf.states`.' },
+  { name: 'vars', syntax: '@vars { $name: value; }', description: 'Declares template-scoped reactive CSS custom properties (`--sf-name`) overridable inline via `$name:value`.' },
+  { name: 'macro', syntax: '@macro name(param: default) { ... }', description: 'Declares a parameterized StarfallCSS declaration macro invoked with `@include name(...)`.' },
+  { name: 'theme', syntax: '@theme [dark] { $color.primary: #...; }', description: 'Declares design tokens emitted into `@layer sf.tokens` (automatically derives WCAG 2.1 AA Light & Dark brand pairs).' },
+  { name: 'use', syntax: '@use trait-name;', description: 'Composes a horizontal trait `@template` into the current template.' },
+  { name: 'include', syntax: '@include macro-name(args);', description: 'Expands a StarfallCSS `@macro` inside the current block.' },
+  { name: 'apply', syntax: '@apply hstack between pad:4;', description: 'Applies canonical StarfallCSS utility tokens inside a `.sf.css` template, block, slot, or variant.' },
+  { name: 'starfall', syntax: '@starfall;', description: 'PostCSS injection marker where compiled StarfallCSS layers are emitted.' },
+  { name: 'dark', syntax: '@dark { ... }', description: 'Scoped dark-theme override block inside a `.sf.css` template.' },
+  { name: 'light', syntax: '@light { ... }', description: 'Scoped light-theme override block inside a `.sf.css` template.' },
+  { name: 'sm', syntax: '@sm { ... }', description: 'Responsive `@media (width >= 640px)` block inside a `.sf.css` template.' },
+  { name: 'md', syntax: '@md { ... }', description: 'Responsive `@media (width >= 768px)` block inside a `.sf.css` template.' },
+  { name: 'lg', syntax: '@lg { ... }', description: 'Responsive `@media (width >= 1024px)` block inside a `.sf.css` template.' },
+  { name: 'xl', syntax: '@xl { ... }', description: 'Responsive `@media (width >= 1280px)` block inside a `.sf.css` template.' },
+  { name: '2xl', syntax: '@2xl { ... }', description: 'Responsive `@media (width >= 1536px)` block inside a `.sf.css` template.' },
+  { name: 'cq-xs', syntax: '@cq-xs { ... }', description: 'Container query `@container (width >= 240px)` block.' },
+  { name: 'cq-sm', syntax: '@cq-sm { ... }', description: 'Container query `@container (width >= 340px)` block.' },
+  { name: 'cq-md', syntax: '@cq-md { ... }', description: 'Container query `@container (width >= 480px)` block.' },
+  { name: 'cq-lg', syntax: '@cq-lg { ... }', description: 'Container query `@container (width >= 640px)` block.' },
+  { name: 'cq-xl', syntax: '@cq-xl { ... }', description: 'Container query `@container (width >= 800px)` block.' },
+  { name: 'motion-safe', syntax: '@motion-safe { ... }', description: 'Applies styles only when `prefers-reduced-motion: no-preference`.' },
+  { name: 'motion-reduce', syntax: '@motion-reduce { ... }', description: 'Applies styles when `prefers-reduced-motion: reduce`.' },
+  { name: 'print', syntax: '@print { ... }', description: 'Applies styles inside `@media print`.' },
+];
+
+export const STARFALL_DIRECTIVE_MAP: ReadonlyMap<string, StarfallDirectiveInfo> = new Map(
+  STARFALL_DIRECTIVES.map((d) => [d.name, d]),
+);
+
+export const STARFALL_STATES: readonly StarfallStateInfo[] = [
+  { name: 'hover', selector: ':hover', description: 'Pointer hover state.' },
+  { name: 'active', selector: ':active', description: 'Active press state.' },
+  { name: 'focus', selector: ':focus-visible', description: 'Keyboard-accessible focus ring state.' },
+  { name: 'focus-within', selector: ':focus-within', description: 'Matches when any descendant has focus.' },
+  { name: 'disabled', selector: ':is(:disabled, [aria-disabled="true"], [data-disabled])', description: 'Native, ARIA, or data-attribute disabled state.' },
+  { name: 'busy', selector: '[aria-busy="true"]', description: 'ARIA busy state.' },
+  { name: 'loading', selector: ':is([aria-busy="true"], [data-loading="true"])', description: 'Loading or busy state.' },
+  { name: 'open', selector: ':is([open], :popover-open, [aria-expanded="true"], [data-state="open"], [data-open="true"])', description: 'Native `<details>`/`[popover]`, ARIA, or Headless-UI open state.' },
+  { name: 'closed', selector: ':is([aria-expanded="false"], [data-state="closed"])', description: 'Collapsed or closed disclosure state.' },
+  { name: 'selected', selector: ':is([aria-selected="true"], [data-selected="true"], [data-state="active"])', description: 'Selected tab, option, or listbox item.' },
+  { name: 'checked', selector: ':is(:checked, [aria-checked="true"], [data-state="checked"])', description: 'Checked checkbox, radio, or switch state.' },
+  { name: 'current', selector: ':is([aria-current="page"], [aria-current="true"], [data-active="true"])', description: 'Current navigation item or active route.' },
+  { name: 'invalid', selector: ':is(:invalid, [aria-invalid="true"], [data-invalid])', description: 'Invalid form control state.' },
+  { name: 'has-checked', selector: ':has(:checked, [aria-checked="true"])', description: 'Relational parent state when a child control is checked.' },
+  { name: 'has-focus', selector: ':has(:focus-visible)', description: 'Relational parent state when a child has keyboard focus.' },
+  { name: 'has-invalid', selector: ':has(:invalid, [aria-invalid="true"])', description: 'Relational parent state when a child is invalid.' },
+  { name: 'has-open', selector: ':has([open], [aria-expanded="true"], [data-state="open"])', description: 'Relational parent state when a child disclosure is open.' },
+  { name: 'first', selector: ':first-child', description: 'First child pseudo-class.' },
+  { name: 'last', selector: ':last-child', description: 'Last child pseudo-class.' },
+  { name: 'odd', selector: ':nth-child(odd)', description: 'Odd child pseudo-class.' },
+  { name: 'even', selector: ':nth-child(even)', description: 'Even child pseudo-class.' },
+  { name: 'empty', selector: ':empty', description: 'Element with no children.' },
+  { name: 'placeholder', selector: '::placeholder', description: 'Form input placeholder pseudo-element.' },
+];
+
+export const STARFALL_STATE_MAP: ReadonlyMap<string, StarfallStateInfo> = new Map(
+  STARFALL_STATES.map((s) => [s.name, s]),
+);
+
+export const STARFALL_PIPES: readonly StarfallPipeInfo[] = [
+  { name: 'alpha', signature: 'alpha(pct)', insertText: 'alpha($1%)', output: 'color-mix(in oklab, <color> <pct>, transparent)', description: 'Adjusts color transparency in perceptual OKLab space.' },
+  { name: 'lighten', signature: 'lighten(pct)', insertText: 'lighten($1%)', output: 'color-mix(in oklab, <color>, white <pct>)', description: 'Mixes a color toward white in OKLab space.' },
+  { name: 'darken', signature: 'darken(pct)', insertText: 'darken($1%)', output: 'color-mix(in oklab, <color>, black <pct>)', description: 'Mixes a color toward black in OKLab space.' },
+  { name: 'mix', signature: 'mix(color, pct)', insertText: 'mix($1, $2%)', output: 'color-mix(in oklab, <color>, <other> <pct>)', description: 'Blends two colors in OKLab space.' },
+  { name: 'scale', signature: 'scale(factor)', insertText: 'scale($1)', output: 'calc(<value> * <factor>)', description: 'Multiplies a spacing, sizing, or duration value.' },
+  { name: 'div', signature: 'div(divisor)', insertText: 'div($1)', output: 'calc(<value> / <divisor>)', description: 'Divides a spacing, sizing, or duration value.' },
+  { name: 'add', signature: 'add(delta)', insertText: 'add($1)', output: 'calc(<value> + <delta>)', description: 'Adds a CSS length or duration.' },
+  { name: 'sub', signature: 'sub(delta)', insertText: 'sub($1)', output: 'calc(<value> - <delta>)', description: 'Subtracts a CSS length or duration.' },
+  { name: 'clamp', signature: 'clamp(min, max)', insertText: 'clamp($1, $2)', output: 'clamp(<min>, <value>, <max>)', description: 'Bounds a length between minimum and maximum values.' },
+  { name: 'min', signature: 'min(bound)', insertText: 'min($1)', output: 'min(<value>, <bound>)', description: 'Clamps to the smaller of two CSS values.' },
+  { name: 'max', signature: 'max(bound)', insertText: 'max($1)', output: 'max(<value>, <bound>)', description: 'Clamps to the larger of two CSS values.' },
+  { name: 'fluid', signature: 'fluid(maxVal)', insertText: 'fluid($1)', output: 'clamp(<min>, calc(... + ...vw), <max>)', description: 'Viewport-interpolated fluid `clamp()` between 360px and 1280px.' },
+  { name: 'autofit', signature: 'autofit', insertText: 'autofit', output: 'repeat(auto-fit, minmax(min(100%, <track>), 1fr))', description: 'Intrinsic mobile-safe responsive `auto-fit` CSS Grid tracks.' },
+  { name: 'autofill', signature: 'autofill', insertText: 'autofill', output: 'repeat(auto-fill, minmax(min(100%, <track>), 1fr))', description: 'Intrinsic mobile-safe responsive `auto-fill` CSS Grid tracks.' },
+  { name: 'ease', signature: 'ease(spring|snappy|bounce|out|in-out|linear)', insertText: 'ease(${1|spring,snappy,bounce,out,in-out,linear|})', output: 'cubic-bezier(...)', description: 'Attaches a curated StarfallCSS easing curve to a transition duration.' },
+  { name: 'delay', signature: 'delay(ms)', insertText: 'delay($1ms)', output: '<duration> <easing> <delay>', description: 'Appends a transition delay.' },
+  { name: 'for', signature: 'for(prop1, prop2)', insertText: 'for($1)', output: '<prop1> <timing>, <prop2> <timing>', description: 'Expands a transition timing across one or more CSS properties.' },
+  { name: 'blur', signature: 'blur', insertText: 'blur', output: 'blur(<radius>)', description: 'Wraps a length into a CSS `blur(...)` filter.' },
+  { name: 'saturate', signature: 'saturate(pct)', insertText: 'saturate($1%)', output: '... saturate(<pct>)', description: 'Appends `saturate()` to an optical filter/backdrop-filter pipeline.' },
+  { name: 'contrast', signature: 'contrast(pct)', insertText: 'contrast($1%)', output: '... contrast(<pct>)', description: 'Appends `contrast()` to an optical filter pipeline.' },
+  { name: 'brightness', signature: 'brightness(pct)', insertText: 'brightness($1%)', output: '... brightness(<pct>)', description: 'Appends `brightness()` to an optical filter pipeline.' },
+  { name: 'fallback', signature: 'fallback(value)', insertText: 'fallback($1)', output: 'var(--sf-..., <fallback>)', description: 'Provides a CSS custom property fallback value.' },
+  { name: 'elevation', signature: 'elevation(sm|md|lg|xl)', insertText: 'elevation(${1|sm,md,lg,xl|})', output: 'multi-layer oklab box-shadow', description: 'Generates a multi-layer OKLab tinted elevation shadow.' },
+  { name: 'bevel', signature: 'bevel(color, pct)', insertText: 'bevel(white, $1%)', output: 'inset 0 1px 0 color-mix(...)', description: 'Adds a specular top bevel highlight to a `box-shadow`.' },
+  { name: 'ring', signature: 'ring(color, pct)', insertText: 'ring($1, $2%)', output: '0 0 0 1px color-mix(...)', description: 'Adds an inset/outer OKLab ring to a `box-shadow`.' },
+  { name: 'glow', signature: 'glow(radius, pct)', insertText: 'glow($1px, $2%)', output: '0 0 <radius> -4px color-mix(...)', description: 'Generates an OKLab ambient glow `box-shadow`.' },
+  { name: 'drop-shadow', signature: 'drop-shadow(radius, pct)', insertText: 'drop-shadow($1px, $2%)', output: 'drop-shadow(0 4px <radius> color-mix(...))', description: 'Generates an OKLab `drop-shadow(...)` for CSS `filter`.' },
+  { name: 'important', signature: 'important', insertText: 'important', output: '<value> !important', description: 'Appends `!important` when overriding third-party styles.' },
+];
+
+export const STARFALL_PIPE_MAP: ReadonlyMap<string, StarfallPipeInfo> = new Map(
+  STARFALL_PIPES.map((p) => [p.name, p]),
+);
+
+export const STARFALL_UI_TEMPLATES: readonly StarfallUiTemplateInfo[] = [
+  { name: 'ui-btn', variants: ['primary', 'accent', 'ghost', 'outline', 'danger', 'xs', 'sm', 'lg', 'icon'], slots: [], description: 'Accessible button primitive with hover, active, disabled, and `aria-busy="true"` states.' },
+  { name: 'ui-card', params: '(pad, radius)', variants: ['glass', 'interactive'], slots: ['header', 'footer'], description: 'Surface card with `layout`, `surface`, and `motion` blocks plus `@header`/`@footer` slots.' },
+  { name: 'ui-spotlight', extends: 'ui-card', variants: ['glass', 'interactive'], slots: ['header', 'footer'], description: 'Cursor-tracking OKLab beam card using `@vars { $mx; $my; }` + `sf.pointer(el)`.' },
+  { name: 'ui-badge', variants: ['primary', 'accent', 'success', 'warning', 'danger'], slots: [], description: 'Compact pill status chip (`nowrap-text shrink:0`).' },
+  { name: 'ui-input', variants: [], slots: [], description: 'Text input with focus ring and automatic `aria-invalid="true"` danger state.' },
+  { name: 'ui-select', extends: 'ui-input', variants: [], slots: [], description: 'Styled native `<select>` inheriting `ui-input` with custom chevron.' },
+  { name: 'ui-textarea', extends: 'ui-input', variants: [], slots: [], description: 'Styled resizable `<textarea>` inheriting `ui-input`.' },
+  { name: 'ui-checkbox', variants: [], slots: [], description: 'Pure-CSS accessible checkbox with animated checkmark.' },
+  { name: 'ui-table', variants: ['striped', 'compact'], slots: ['th', 'td'], description: 'Donut-scoped table primitive for `<table data-sf="ui-table">`.' },
+  { name: 'ui-progress', variants: ['sm', 'lg', 'success', 'warning', 'danger'], slots: ['bar'], description: 'Reactive progress bar driven by `@vars { $value: 50%; }`.' },
+  { name: 'ui-accordion', variants: [], slots: ['summary', 'trigger', 'chevron', 'panel'], description: 'Zero-JS disclosure accordion for native `<details>` or `aria-expanded`.' },
+  { name: 'ui-tabs', variants: [], slots: ['list', 'tab', 'panel'], description: 'Tablist primitive auto-highlighting `@tab` on `aria-selected="true"` or `data-state="active"`.' },
+  { name: 'ui-alert', variants: ['success', 'warning', 'danger'], slots: ['icon', 'title', 'body'], description: 'Semantic status callout with tinted `@icon`.' },
+  { name: 'ui-avatar', variants: ['sm', 'lg', 'ring'], slots: [], description: 'Circular monogram or avatar frame.' },
+  { name: 'ui-switch', variants: [], slots: [], description: 'Pure-CSS toggle switch for `<input type="checkbox" role="switch">`.' },
+  { name: 'ui-popover', variants: [], slots: [], description: 'Native HTML5 `[popover]` card with `@starting-style` entrance.' },
+  { name: 'ui-dialog', variants: ['sm', 'lg', 'xl', 'full', 'drawer', 'sheet', 'glass', 'danger'], slots: ['header', 'body', 'footer'], description: 'Native `<dialog>` modal/drawer/sheet with scrollable `@body` and frosted `::backdrop`.' },
+  { name: 'ui-toast-stack', variants: ['top-right', 'top-center', 'bottom-center', 'bottom-left'], slots: [], description: 'Fixed viewport toast stack container (default `bottom-right`).' },
+  { name: 'ui-toast', variants: ['glass', 'primary', 'success', 'warning', 'danger'], slots: ['icon', 'title', 'body', 'action', 'close'], description: 'Stacked notification card with `@starting-style` entrance and smooth close transition.' },
+  { name: 'ui-tooltip', variants: ['bottom', 'left', 'right', 'tip-accent', 'rich'], slots: [], description: 'Zero-JS hover/focus tooltip (`data-tooltip="..."`) with programmatic `sf.tooltip()` support.' },
+  { name: 'ui-prose', variants: [], slots: ['h1', 'h2', 'h3', 'h4', 'p', 'ul', 'ol', 'a', 'blockquote', 'code'], description: 'Typographic prose container styling rendered Markdown/CMS content from one attribute.' },
+  { name: 'ui-skeleton', variants: [], slots: [], description: 'Animated `sf-shimmer` loading placeholder.' },
+  { name: 'ui-kbd', variants: [], slots: [], description: 'Keyboard shortcut keycap.' },
+];
+
+export const STARFALL_UI_MAP: ReadonlyMap<string, StarfallUiTemplateInfo> = new Map(
+  STARFALL_UI_TEMPLATES.map((t) => [t.name, t]),
+);
+
+export const STARFALL_DEFAULT_TOKENS: readonly { name: string; description: string }[] = [
+  { name: '$color.primary', description: 'Foreground accent color tuned for >= 4.5:1 contrast on dark/light cards.' },
+  { name: '$color.accent', description: 'Secondary accent color.' },
+  { name: '$color.brand', description: 'Solid CTA fill color paired with `$color.on-brand` for WCAG AA contrast.' },
+  { name: '$color.on-brand', description: 'Accessible ink color on `$color.brand` fills.' },
+  { name: '$color.bg', description: 'Base page background surface.' },
+  { name: '$color.surface', description: 'Primary card/panel surface.' },
+  { name: '$color.surface-2', description: 'Elevated secondary surface.' },
+  { name: '$color.surface-3', description: 'Tertiary recessed/hover surface.' },
+  { name: '$color.fg', description: 'Primary body copy foreground (>= 4.5:1).' },
+  { name: '$color.muted', description: 'Secondary copy foreground (>= 4.5:1).' },
+  { name: '$color.subtle', description: 'Caption/metadata foreground (>= 4.5:1).' },
+  { name: '$color.border', description: 'Default hairline border color.' },
+  { name: '$color.success', description: 'Semantic success color.' },
+  { name: '$color.warning', description: 'Semantic warning color.' },
+  { name: '$color.danger', description: 'Semantic danger/error color.' },
+  { name: '$radius.sm', description: 'Small border radius token.' },
+  { name: '$radius.md', description: 'Medium border radius token.' },
+  { name: '$radius.lg', description: 'Large border radius token.' },
+  { name: '$radius.xl', description: 'Extra-large border radius token.' },
+  { name: '$radius.2xl', description: '2XL border radius token.' },
+  { name: '$space.2', description: '0.5rem spacing token.' },
+  { name: '$space.4', description: '1rem spacing token.' },
+  { name: '$space.6', description: '1.5rem spacing token.' },
+  { name: '$space.8', description: '2rem spacing token.' },
+  { name: '$text.xs', description: 'Extra-small font size token.' },
+  { name: '$text.sm', description: 'Small font size token.' },
+  { name: '$text.base', description: 'Base font size token.' },
+  { name: '$text.lg', description: 'Large font size token.' },
+  { name: '$text.xl', description: 'Extra-large font size token.' },
+  { name: '$text.2xl', description: '2XL font size token.' },
+  { name: '$text.3xl', description: '3XL font size token.' },
+  { name: '$font.sans', description: 'Sans-serif font stack.' },
+  { name: '$font.mono', description: 'Monospace font stack.' },
+];
+
+export const STARFALL_UTILITIES: readonly StarfallUtilityInfo[] = [
+  // Flex & Stack
+  { token: 'row', category: 'Flex', css: 'display: flex; flex-direction: row;' },
+  { token: 'inline-row', category: 'Flex', css: 'display: inline-flex; flex-direction: row;' },
+  { token: 'col', category: 'Flex', css: 'display: flex; flex-direction: column;' },
+  { token: 'stack', category: 'Flex', css: 'display: flex; flex-direction: column;' },
+  { token: 'vstack', category: 'Flex', css: 'display: flex; flex-direction: column;' },
+  { token: 'hstack', category: 'Flex', css: 'display: flex; flex-direction: row; align-items: center;' },
+  { token: 'wrap', category: 'Flex', css: 'flex-wrap: wrap;' },
+  { token: 'nowrap', category: 'Flex', css: 'flex-wrap: nowrap;' },
+  { token: 'center', category: 'Flex', css: 'align-items: center;' },
+  { token: 'middle', category: 'Flex', css: 'align-items: center; justify-content: center;' },
+  { token: 'place-center', category: 'Flex', css: 'place-items: center;' },
+  { token: 'between', category: 'Flex', css: 'justify-content: space-between;' },
+  { token: 'around', category: 'Flex', css: 'justify-content: space-around;' },
+  { token: 'evenly', category: 'Flex', css: 'justify-content: space-evenly;' },
+  { token: 'start', category: 'Flex', css: 'align-items: flex-start;' },
+  { token: 'end', category: 'Flex', css: 'align-items: flex-end;' },
+  { token: 'stretch', category: 'Flex', css: 'align-items: stretch;' },
+  { token: 'grow', category: 'Flex', css: 'flex: 1 1 0%;' },
+  { token: 'shrink:0', category: 'Flex', css: 'flex-shrink: 0;' },
+  // Grid & Container
+  { token: 'grid', category: 'Grid', css: 'display: grid;' },
+  { token: 'subgrid', category: 'Grid', css: 'grid-template-rows: subgrid;' },
+  { token: 'cols:2', category: 'Grid', css: 'grid-template-columns: repeat(2, minmax(0, 1fr));' },
+  { token: 'cols:3', category: 'Grid', css: 'grid-template-columns: repeat(3, minmax(0, 1fr));' },
+  { token: 'cols:4', category: 'Grid', css: 'grid-template-columns: repeat(4, minmax(0, 1fr));' },
+  { token: 'cols:auto-fit', category: 'Grid', css: 'grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));' },
+  { token: 'auto-grid', category: 'Grid', css: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));' },
+  { token: 'span:full', category: 'Grid', css: 'grid-column: 1 / -1;' },
+  { token: 'container', category: 'Grid', css: 'container-type: inline-size;' },
+  // Spacing
+  { token: 'pad:4', category: 'Spacing', css: 'padding: var(--sf-space-4);' },
+  { token: 'pad:6', category: 'Spacing', css: 'padding: var(--sf-space-6);' },
+  { token: 'pad:8', category: 'Spacing', css: 'padding: var(--sf-space-8);' },
+  { token: 'px:4', category: 'Spacing', css: 'padding-inline: var(--sf-space-4);' },
+  { token: 'py:2', category: 'Spacing', css: 'padding-block: var(--sf-space-2);' },
+  { token: 'm:0', category: 'Spacing', css: 'margin: 0;' },
+  { token: 'mx:auto', category: 'Spacing', css: 'margin-inline: auto;' },
+  { token: 'gap:2', category: 'Spacing', css: 'gap: var(--sf-space-2);' },
+  { token: 'gap:4', category: 'Spacing', css: 'gap: var(--sf-space-4);' },
+  { token: 'gap:6', category: 'Spacing', css: 'gap: var(--sf-space-6);' },
+  { token: 'space-y:4', category: 'Spacing', css: 'vertical stack spacing between direct children' },
+  { token: 'fluid-pad:4:8', category: 'Spacing', css: 'padding: clamp(1rem, ..., 2rem);' },
+  { token: 'fluid-gap:3:6', category: 'Spacing', css: 'gap: clamp(0.75rem, ..., 1.5rem);' },
+  // Sizing
+  { token: 'w:full', category: 'Sizing', css: 'width: 100%;' },
+  { token: 'w:fit', category: 'Sizing', css: 'width: fit-content;' },
+  { token: 'w:auto', category: 'Sizing', css: 'width: auto;' },
+  { token: 'max-w:prose', category: 'Sizing', css: 'max-width: 65ch;' },
+  { token: 'h:full', category: 'Sizing', css: 'height: 100%;' },
+  { token: 'min-h:screen', category: 'Sizing', css: 'min-height: 100svh;' },
+  { token: 'circle', category: 'Sizing', css: 'border-radius: 9999px;' },
+  { token: 'aspect:video', category: 'Sizing', css: 'aspect-ratio: 16 / 9;' },
+  { token: 'aspect:square', category: 'Sizing', css: 'aspect-ratio: 1 / 1;' },
+  { token: 'cover', category: 'Sizing', css: 'width: 100%; height: 100%; object-fit: cover;' },
+  // Surfaces & Borders
+  { token: 'bg:bg', category: 'Surface', css: 'background-color: var(--sf-color-bg);' },
+  { token: 'bg:surface', category: 'Surface', css: 'background-color: var(--sf-color-surface);' },
+  { token: 'bg:surface-2', category: 'Surface', css: 'background-color: var(--sf-color-surface-2);' },
+  { token: 'bg:brand', category: 'Surface', css: 'background-color: var(--sf-color-brand);' },
+  { token: 'bg:primary/15', category: 'Surface', css: 'background-color: color-mix(in oklab, var(--sf-color-primary) 15%, transparent);' },
+  { token: 'border', category: 'Border', css: 'border: 1px solid var(--sf-color-border);' },
+  { token: 'border-b', category: 'Border', css: 'border-bottom: 1px solid var(--sf-color-border);' },
+  { token: 'border-t', category: 'Border', css: 'border-top: 1px solid var(--sf-color-border);' },
+  { token: 'divide-y', category: 'Border', css: 'hairline dividers between stacked children' },
+  { token: 'rounded', category: 'Border', css: 'border-radius: var(--sf-radius-lg);' },
+  { token: 'radius:xl', category: 'Border', css: 'border-radius: var(--sf-radius-xl);' },
+  { token: 'radius:2xl', category: 'Border', css: 'border-radius: var(--sf-radius-2xl);' },
+  { token: 'pill', category: 'Border', css: 'border-radius: 9999px;' },
+  { token: 'glass', category: 'Surface', css: 'translucent surface with backdrop-filter blur' },
+  { token: 'ring', category: 'Surface', css: 'box-shadow: 0 0 0 2px var(--sf-color-primary);' },
+  { token: 'ring:accent', category: 'Surface', css: 'box-shadow: 0 0 0 2px var(--sf-color-accent);' },
+  { token: 'shadow:md', category: 'Surface', css: 'OKLab tinted medium elevation shadow' },
+  { token: 'shadow:lg', category: 'Surface', css: 'OKLab tinted large elevation shadow' },
+  { token: 'glow', category: 'Surface', css: 'OKLab ambient primary glow' },
+  { token: 'glow:accent', category: 'Surface', css: 'OKLab ambient accent glow' },
+  // Typography
+  { token: 'text:xs', category: 'Typography', css: 'font-size: var(--sf-text-xs);' },
+  { token: 'text:sm', category: 'Typography', css: 'font-size: var(--sf-text-sm);' },
+  { token: 'text:base', category: 'Typography', css: 'font-size: var(--sf-text-base);' },
+  { token: 'text:lg', category: 'Typography', css: 'font-size: var(--sf-text-lg);' },
+  { token: 'text:xl', category: 'Typography', css: 'font-size: var(--sf-text-xl);' },
+  { token: 'text:2xl', category: 'Typography', css: 'font-size: var(--sf-text-2xl);' },
+  { token: 'fluid-text:lg:4xl', category: 'Typography', css: 'font-size: clamp(var(--sf-text-lg), ..., var(--sf-text-4xl));' },
+  { token: 'text:fg', category: 'Typography', css: 'color: var(--sf-color-fg);' },
+  { token: 'text:muted', category: 'Typography', css: 'color: var(--sf-color-muted);' },
+  { token: 'text:subtle', category: 'Typography', css: 'color: var(--sf-color-subtle);' },
+  { token: 'text:primary', category: 'Typography', css: 'color: var(--sf-color-primary);' },
+  { token: 'text:accent', category: 'Typography', css: 'color: var(--sf-color-accent);' },
+  { token: 'text:on-brand', category: 'Typography', css: 'color: var(--sf-color-on-brand);' },
+  { token: 'bold', category: 'Typography', css: 'font-weight: 700;' },
+  { token: 'semibold', category: 'Typography', css: 'font-weight: 600;' },
+  { token: 'medium', category: 'Typography', css: 'font-weight: 500;' },
+  { token: 'mono', category: 'Typography', css: 'font-family: var(--sf-font-mono);' },
+  { token: 'sans', category: 'Typography', css: 'font-family: var(--sf-font-sans);' },
+  { token: 'tabular-nums', category: 'Typography', css: 'font-variant-numeric: tabular-nums;' },
+  { token: 'balance', category: 'Typography', css: 'text-wrap: balance;' },
+  { token: 'pretty', category: 'Typography', css: 'text-wrap: pretty;' },
+  { token: 'truncate', category: 'Typography', css: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' },
+  { token: 'nowrap-text', category: 'Typography', css: 'white-space: nowrap;' },
+  { token: 'uppercase', category: 'Typography', css: 'text-transform: uppercase;' },
+  { token: 'gradient-text', category: 'Typography', css: 'background-clip: text; color: transparent;' },
+  { token: 'sr-only', category: 'Accessibility', css: 'visually hidden, accessible to screen readers' },
+  // Positioning & Interaction
+  { token: 'relative', category: 'Layout', css: 'position: relative;' },
+  { token: 'absolute', category: 'Layout', css: 'position: absolute;' },
+  { token: 'fixed', category: 'Layout', css: 'position: fixed;' },
+  { token: 'sticky', category: 'Layout', css: 'position: sticky;' },
+  { token: 'isolate', category: 'Layout', css: 'isolation: isolate;' },
+  { token: 'inset:0', category: 'Layout', css: 'inset: 0;' },
+  { token: 'overflow:hidden', category: 'Layout', css: 'overflow: hidden;' },
+  { token: 'overflow:auto', category: 'Layout', css: 'overflow: auto;' },
+  { token: 'pointer', category: 'Interaction', css: 'cursor: pointer;' },
+  { token: 'no-select', category: 'Interaction', css: 'user-select: none;' },
+  // Motion
+  { token: 'transition', category: 'Motion', css: 'smooth curated transition on color, transform, and shadow' },
+  { token: 'lift', category: 'Motion', css: 'transform: translateY(-2px);' },
+  { token: 'press', category: 'Motion', css: 'transform: scale(0.98);' },
+  { token: 'animate:rise', category: 'Motion', css: 'entrance rise keyframe animation' },
+  { token: 'animate:fade', category: 'Motion', css: 'entrance fade keyframe animation' },
+  { token: 'animate:pop', category: 'Motion', css: 'spring pop keyframe animation' },
+  { token: 'stagger', category: 'Motion', css: 'pure-CSS :nth-child(2..12) 65ms staggered entrance delays' },
+  { token: 'collapse-rows', category: 'Motion', css: 'grid-template-rows: 0fr;' },
+  { token: 'expand-rows', category: 'Motion', css: 'grid-template-rows: 1fr;' },
+  { token: 'group', category: 'Relational', css: 'marks ancestor for `group-hover:` / `group-open:`' },
+  { token: 'peer', category: 'Relational', css: 'marks sibling for `peer-invalid:` / `peer-checked:` / `peer-focus:`' },
+];
+
+export const STARFALL_UTILITY_MAP: ReadonlyMap<string, StarfallUtilityInfo> = new Map(
+  STARFALL_UTILITIES.map((u) => [u.token, u]),
+);
+
+export const STARFALL_MODIFIERS: readonly StarfallModifierInfo[] = [
+  { prefix: '@sm:', layer: 'sf.states', description: 'Responsive breakpoint (`width >= 640px`).' },
+  { prefix: '@md:', layer: 'sf.states', description: 'Responsive breakpoint (`width >= 768px`).' },
+  { prefix: '@lg:', layer: 'sf.states', description: 'Responsive breakpoint (`width >= 1024px`).' },
+  { prefix: '@xl:', layer: 'sf.states', description: 'Responsive breakpoint (`width >= 1280px`).' },
+  { prefix: '@2xl:', layer: 'sf.states', description: 'Responsive breakpoint (`width >= 1536px`).' },
+  { prefix: '@cq-xs:', layer: 'sf.states', description: 'Container query (`width >= 240px`).' },
+  { prefix: '@cq-sm:', layer: 'sf.states', description: 'Container query (`width >= 340px`).' },
+  { prefix: '@cq-md:', layer: 'sf.states', description: 'Container query (`width >= 480px`).' },
+  { prefix: '@cq-lg:', layer: 'sf.states', description: 'Container query (`width >= 640px`).' },
+  { prefix: '@cq-xl:', layer: 'sf.states', description: 'Container query (`width >= 800px`).' },
+  { prefix: '@dark:', layer: 'sf.states', description: 'Dark theme modifier.' },
+  { prefix: '@light:', layer: 'sf.states', description: 'Light theme modifier.' },
+  { prefix: '@motion-safe:', layer: 'sf.states', description: 'Applies when `prefers-reduced-motion: no-preference`.' },
+  { prefix: '@motion-reduce:', layer: 'sf.states', description: 'Applies when `prefers-reduced-motion: reduce`.' },
+  { prefix: '@print:', layer: 'sf.states', description: 'Applies inside `@media print`.' },
+  { prefix: 'hover:', layer: 'sf.states', description: 'Pointer `:hover` modifier.' },
+  { prefix: 'focus:', layer: 'sf.states', description: 'Keyboard `:focus-visible` modifier.' },
+  { prefix: 'active:', layer: 'sf.states', description: 'Pointer `:active` modifier.' },
+  { prefix: 'disabled:', layer: 'sf.states', description: 'Matches `:disabled`, `[aria-disabled="true"]`, or `[data-disabled]`.' },
+  { prefix: 'busy:', layer: 'sf.states', description: 'Matches `[aria-busy="true"]`.' },
+  { prefix: 'open:', layer: 'sf.states', description: 'Matches `[open]`, `:popover-open`, `[aria-expanded="true"]`, `[data-state="open"]`.' },
+  { prefix: 'closed:', layer: 'sf.states', description: 'Matches `[aria-expanded="false"]`, `[data-state="closed"]`.' },
+  { prefix: 'selected:', layer: 'sf.states', description: 'Matches `[aria-selected="true"]`, `[data-selected="true"]`, `[data-state="active"]`.' },
+  { prefix: 'checked:', layer: 'sf.states', description: 'Matches `:checked`, `[aria-checked="true"]`, `[data-state="checked"]`.' },
+  { prefix: 'invalid:', layer: 'sf.states', description: 'Matches `:invalid`, `[aria-invalid="true"]`, `[data-invalid]`.' },
+  { prefix: 'not-disabled:', layer: 'sf.states', description: 'Negated `disabled` state (`:not(...)`).' },
+  { prefix: 'not-last:', layer: 'sf.states', description: 'Negated `last` state (`:not(:last-child)`).' },
+  { prefix: 'group-hover:', layer: 'sf.states', description: 'Applies when an ancestor with `group` is hovered.' },
+  { prefix: 'group-open:', layer: 'sf.states', description: 'Applies when an ancestor with `group` is open.' },
+  { prefix: 'peer-invalid:', layer: 'sf.states', description: 'Applies when a preceding `peer` sibling is invalid.' },
+  { prefix: 'peer-checked:', layer: 'sf.states', description: 'Applies when a preceding `peer` sibling is checked.' },
+  { prefix: 'peer-focus:', layer: 'sf.states', description: 'Applies when a preceding `peer` sibling has focus.' },
+  { prefix: '!', layer: 'sf.overrides', description: 'Routes token to `@layer sf.overrides` without CSS `!important` wars.' },
+];
+
+const UTILITY_PREFIX_HINTS: Readonly<Record<string, string>> = {
+  pad: 'padding', p: 'padding', px: 'padding-inline', py: 'padding-block',
+  pt: 'padding-top', pr: 'padding-right', pb: 'padding-bottom', pl: 'padding-left',
+  m: 'margin', mx: 'margin-inline', my: 'margin-block', mt: 'margin-top', mr: 'margin-right', mb: 'margin-bottom', ml: 'margin-left',
+  gap: 'gap', 'gap-x': 'column-gap', 'gap-y': 'row-gap', 'space-x': 'horizontal child spacing', 'space-y': 'vertical child spacing',
+  'fluid-pad': 'fluid clamp() padding', 'fluid-px': 'fluid clamp() padding-inline', 'fluid-py': 'fluid clamp() padding-block', 'fluid-gap': 'fluid clamp() gap', 'fluid-text': 'fluid clamp() font-size',
+  w: 'width', 'min-w': 'min-width', 'max-w': 'max-width', h: 'height', 'min-h': 'min-height', 'max-h': 'max-height', size: 'width & height', square: 'width & height', circle: 'circular width & height',
+  cols: 'grid-template-columns', rows: 'grid-template-rows', span: 'grid-column span', 'row-span': 'grid-row span', 'auto-grid': 'intrinsic auto-fit grid', order: 'flex/grid order',
+  bg: 'background-color', 'bg-gradient': 'OKLab gradient background', from: 'OKLab gradient start stop', via: 'OKLab gradient middle stop', to: 'OKLab gradient end stop', gradient: 'OKLab gradient direction',
+  text: 'color / font-size', font: 'font-weight / family', leading: 'line-height', tracking: 'letter-spacing', align: 'text-align', truncate: 'line-clamp / ellipsis', 'line-clamp': 'line-clamp',
+  border: 'border', 'border-t': 'border-top', 'border-r': 'border-right', 'border-b': 'border-bottom', 'border-l': 'border-left', 'border-x': 'border-inline', 'border-y': 'border-block',
+  radius: 'border-radius', 'radius-t': 'top border-radius', 'radius-b': 'bottom border-radius', 'radius-l': 'left border-radius', 'radius-r': 'right border-radius',
+  ring: 'focus/accent ring box-shadow', shadow: 'OKLab elevation shadow', glow: 'OKLab ambient glow',
+  z: 'z-index', inset: 'inset', top: 'top', right: 'right', bottom: 'bottom', left: 'left',
+  overflow: 'overflow', 'overflow-x': 'overflow-x', 'overflow-y': 'overflow-y', scrollbar: 'scrollbar styling',
+  outline: 'outline', 'outline-offset': 'outline-offset', accent: 'accent-color', caret: 'caret-color', resize: 'resize', opacity: 'opacity', backdrop: 'backdrop-filter blur',
+  animate: 'keyframe animation', delay: 'transition/animation delay', duration: 'transition duration', stagger: 'staggered child entrance delay',
+  aspect: 'aspect-ratio', fit: 'object-fit', justify: 'justify-content', items: 'align-items', self: 'align-self', shrink: 'flex-shrink',
+};
+
+/**
+ * Parses a `data-sf` attribute value into individual tokens with exact character offsets,
+ * expanding grouped modifiers like `@md:(hstack between)` and ignoring visual `|` pipes.
+ */
+export function parseDataSfTokens(attrValue: string, baseOffset = 0): DataSfToken[] {
+  const out: DataSfToken[] = [];
+  const len = attrValue.length;
+  let i = 0;
+
+  const parseChunk = (startIdx: number, endIdx: number, inheritedMods: string[]): void => {
+    let pos = startIdx;
+    while (pos < endIdx) {
+      while (pos < endIdx && /[\s|]/.test(attrValue[pos])) pos++;
+      if (pos >= endIdx) break;
+      const tokStart = pos;
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      while (pos < endIdx) {
+        const ch = attrValue[pos];
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (parenDepth === 0 && bracketDepth === 0 && /[\s|]/.test(ch)) break;
+        pos++;
+      }
+      const raw = attrValue.slice(tokStart, pos);
+      if (!raw) continue;
+
+      // Grouped modifiers: `@md:(w:auto px:8)` or `hover:(lift ring:accent)`
+      const groupMatch = /^((?:[a-zA-Z0-9_@-]+:)+)\(([\s\S]*)\)$/.exec(raw);
+      if (groupMatch) {
+        const mods = groupMatch[1].split(':').filter(Boolean);
+        const innerStart = tokStart + groupMatch[1].length + 1;
+        const innerEnd = pos - 1;
+        parseChunk(innerStart, innerEnd, [...inheritedMods, ...mods]);
+        continue;
+      }
+
+      const mods = [...inheritedMods];
+      let rest = raw;
+      let isOverride = false;
+      if (rest.startsWith('!')) {
+        isOverride = true;
+        rest = rest.slice(1);
+      }
+
+      // Extract leading modifier prefixes (`hover:`, `@md:`, `not-disabled:`, `group-hover:`)
+      // while preserving utility `prop:val` colons (`pad:4`, `bg:primary/15`, `$tint:#fff`)
+      while (!rest.startsWith('[') && !rest.startsWith('$') && !rest.startsWith('@slot')) {
+        const m = /^(@(?:sm|md|lg|xl|2xl|cq-xs|cq-sm|cq-md|cq-lg|cq-xl|dark|light|motion-safe|motion-reduce|print)|(?:not-|group-|peer-)?(?:hover|focus|focus-within|active|disabled|busy|loading|open|closed|selected|checked|current|invalid|has-checked|has-focus|has-invalid|has-open|first|last|odd|even|empty|placeholder)):(.*)$/.exec(rest);
+        if (!m) break;
+        mods.push(m[1]);
+        rest = m[2];
+        if (rest.startsWith('!')) {
+          isOverride = true;
+          rest = rest.slice(1);
+        }
+      }
+
+      const isArbitrary = rest.startsWith('[') && rest.endsWith(']');
+      const isVar = rest.startsWith('$') && rest.includes(':');
+      const isSlot = rest.startsWith('@') && !rest.includes(':');
+      const parenIdx = !isArbitrary ? rest.indexOf('(') : -1;
+      const hasParams = parenIdx > 0 && rest.endsWith(')');
+      const base = hasParams ? rest.slice(0, parenIdx) : rest;
+
+      out.push({
+        raw,
+        base,
+        start: baseOffset + tokStart,
+        end: baseOffset + pos,
+        modifiers: mods,
+        isOverride,
+        isSlot,
+        isVar,
+        isArbitrary,
+        hasParams,
+      });
+    }
+  };
+
+  parseChunk(i, len, []);
+  return out;
+}
+
+/** Explains a single parsed `data-sf` token with its exact StarfallCSS `@layer` tier and CSS/template details. */
+export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedStarfallToken {
+  const modNote = tok.modifiers.length > 0 ? ` (${tok.modifiers.join(':')})` : '';
+
+  if (tok.isVar) {
+    const colon = tok.base.indexOf(':');
+    const name = tok.base.slice(1, colon);
+    const val = tok.base.slice(colon + 1);
+    return {
+      token: tok.raw,
+      layer: 'sf.tokens',
+      detail: `Inline reactive variable: \`--sf-${name}: ${val};\``,
+    };
+  }
+
+  if (tok.isArbitrary) {
+    const inner = tok.base.slice(1, -1).replace(/_/g, ' ');
+    return {
+      token: tok.raw,
+      layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
+      detail: `Arbitrary declaration: \`${inner};\`${modNote}`,
+    };
+  }
+
+  if (tok.isSlot) {
+    const slotName = tok.base.slice(1);
+    const wsSlots = index.find('sf-slot', slotName);
+    if (wsSlots.length > 0) {
+      return {
+        token: tok.raw,
+        layer: 'sf.slots',
+        detail: `Workspace \`@slot ${slotName}\`${wsSlots[0].context ? ` in \`${wsSlots[0].context}\`` : ''}`,
+      };
+    }
+    const uiOwner = STARFALL_UI_TEMPLATES.find((t) => t.slots.includes(slotName));
+    if (uiOwner) {
+      return {
+        token: tok.raw,
+        layer: 'sf.slots',
+        detail: `Built-in \`@slot ${slotName}\` of \`${uiOwner.name}\` (\`starfall:ui\`)`,
+      };
+    }
+    return { token: tok.raw, layer: 'sf.slots', detail: `Donut-scoped slot \`@slot ${slotName}\`` };
+  }
+
+  // 1. Workspace `@template`
+  const wsTpl = index.find('sf-template', tok.base)[0];
+  if (wsTpl) {
+    const ext = wsTpl.syntax ? ` extends ${wsTpl.syntax}` : '';
+    return {
+      token: tok.raw,
+      layer: 'sf.templates',
+      detail: `Workspace \`@template ${tok.base}${wsTpl.params ?? ''}${ext}\``,
+    };
+  }
+
+  // 2. Built-in `starfall:ui` template
+  const uiTpl = STARFALL_UI_MAP.get(tok.base);
+  if (uiTpl) {
+    return {
+      token: tok.raw,
+      layer: 'sf.templates',
+      detail: `\`starfall:ui\` template \`${uiTpl.name}${uiTpl.params ?? ''}\`: ${uiTpl.description}`,
+    };
+  }
+
+  // 3. Canonical utility exact match
+  const exactUtil = STARFALL_UTILITY_MAP.get(tok.base);
+  if (exactUtil) {
+    return {
+      token: tok.raw,
+      layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
+      detail: `${exactUtil.category} utility: \`${exactUtil.css}\`${modNote}`,
+    };
+  }
+
+  // 4. Parameterized utility (`pad:8`, `bg:primary/15`, `-mt:2`, `fluid-text:lg:3xl`)
+  const colonIdx = tok.base.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = tok.base.slice(0, colonIdx).replace(/^-/, '');
+    const val = tok.base.slice(colonIdx + 1);
+    if (Object.hasOwn(UTILITY_PREFIX_HINTS, prefix)) {
+      return {
+        token: tok.raw,
+        layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
+        detail: `Utility \`${UTILITY_PREFIX_HINTS[prefix]}\` = \`${val}\`${modNote}`,
+      };
+    }
+  }
+
+  // 5. Workspace `@variant` or built-in `starfall:ui` variant
+  const wsVar = index.find('sf-variant', tok.base)[0];
+  if (wsVar) {
+    return {
+      token: tok.raw,
+      layer: 'sf.variants',
+      detail: `Workspace \`@variant ${tok.base}\`${wsVar.context ? ` on \`${wsVar.context}\`` : ''}`,
+    };
+  }
+  const uiVarOwner = STARFALL_UI_TEMPLATES.find((t) => t.variants.includes(tok.base));
+  if (uiVarOwner) {
+    return {
+      token: tok.raw,
+      layer: 'sf.variants',
+      detail: `Built-in variant \`${tok.base}\` (e.g. \`${uiVarOwner.name}\`)`,
+    };
+  }
+
+  return { token: tok.raw, layer: 'unknown', detail: 'Unrecognized StarfallCSS token' };
+}
+
+/**
+ * Checks a `data-sf` attribute value for the mandatory WCAG 2.1 AA anti-pattern:
+ * pairing `bg:primary` with `text:white` (which fails contrast in dark mode).
+ */
+export function findDataSfContrastIssue(attrValue: string, attrValueStart: number): {
+  bgSpan: { start: number; end: number };
+  textSpan: { start: number; end: number };
+} | undefined {
+  const tokens = parseDataSfTokens(attrValue, attrValueStart);
+  const bg = tokens.find((t) => t.modifiers.length === 0 && t.base === 'bg:primary');
+  const txt = tokens.find((t) => t.modifiers.length === 0 && t.base === 'text:white');
+  if (bg && txt) {
+    return {
+      bgSpan: { start: bg.start, end: bg.end },
+      textSpan: { start: txt.start, end: txt.end },
+    };
+  }
+  return undefined;
+}

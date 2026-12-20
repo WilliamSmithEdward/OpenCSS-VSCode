@@ -213,5 +213,44 @@
       "container-name: ${2:card};"
     ],
     "description": "Declare a named CSS containment context"
+  },
+  "StarfallCSS Template": {
+    "prefix": "@template",
+    "body": [
+      "@template ${1:card}(${2:pad: 6}) {",
+      "\t@block layout {",
+      "\t\t@apply col gap:4;",
+      "\t\tpadding: \\$space(pad);",
+      "\t}",
+      "\t@block surface {",
+      "\t\tbackground: \\$color.surface;",
+      "\t\tborder: 1px solid \\$color.border;",
+      "\t}",
+      "\t$0",
+      "}"
+    ],
+    "description": "Define a StarfallCSS @template with named @blocks"
+  },
+  "StarfallCSS Template Extends": {
+    "prefix": "@template-extends",
+    "body": [
+      "@template ${1:glass-card} extends ${2:ui-card} {",
+      "\t@block ${3:surface} {",
+      "\t\t@parent;",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ],
+    "description": "Extend an existing StarfallCSS @template with @block override and @parent;"
+  },
+  "StarfallCSS Macro": {
+    "prefix": "@macro",
+    "body": [
+      "@macro ${1:soft-ring}(${2:hue: \\$color.primary}) {",
+      "\tbox-shadow: 0 0 0 2px (\\$hue | alpha(40%));",
+      "\t$0",
+      "}"
+    ],
+    "description": "Define a parameterized StarfallCSS @macro"
   }
 }

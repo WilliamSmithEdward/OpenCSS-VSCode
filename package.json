@@ -42,7 +42,8 @@
     "oklch",
     "specificity",
     "design-tokens",
-    "wcag"
+    "wcag",
+    "starfallcss"
   ],
   "main": "./out/extension.js",
   "l10n": "./l10n",
@@ -53,7 +54,8 @@
     "onLanguage:postcss",
     "workspaceContains:**/*.css",
     "workspaceContains:**/*.scss",
-    "workspaceContains:**/*.less"
+    "workspaceContains:**/*.less",
+    "workspaceContains:**/*.sf"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -63,11 +65,20 @@
         "opencss.stylelint.command",
         "opencss.prettier.command",
         "opencss.biome.command",
-        "opencss.lightningcss.command"
+        "opencss.lightningcss.command",
+        "opencss.starfall.command"
       ]
     }
   },
   "contributes": {
+    "languages": [
+      {
+        "id": "css",
+        "extensions": [
+          ".sf"
+        ]
+      }
+    ],
     "configurationDefaults": {
       "css.validate": false,
       "scss.validate": false,
@@ -200,6 +211,19 @@
         "title": "%commands.analyseWorkspace.title%",
         "category": "OpenCSS",
         "icon": "$(search)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "opencss.starfallExplain",
+        "title": "%commands.starfallExplain.title%",
+        "category": "OpenCSS",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "opencss.starfallCheck",
+        "title": "%commands.starfallCheck.title%",
+        "category": "OpenCSS",
+        "icon": "$(checklist)",
         "enablement": "isWorkspaceTrusted"
       },
       {
@@ -558,6 +582,25 @@
             "restricted": true,
             "default": "",
             "description": "%configuration.Tools.lightningcssCommand.description%"
+          },
+          "opencss.starfall.check": {
+            "type": "string",
+            "order": 5,
+            "scope": "resource",
+            "enum": [
+              "never",
+              "onSave"
+            ],
+            "default": "never",
+            "description": "%configuration.Tools.starfallCheck.description%"
+          },
+          "opencss.starfall.command": {
+            "type": "string",
+            "order": 6,
+            "scope": "machine-overridable",
+            "restricted": true,
+            "default": "",
+            "description": "%configuration.Tools.starfallCommand.description%"
           }
         }
       }

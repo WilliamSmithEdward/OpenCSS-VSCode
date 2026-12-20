@@ -4,14 +4,15 @@
  */
 import { execFile, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import * as vscode from 'vscode';
-import { parseStylelintJson, splitCommandArgs } from './core/tools';
+import { parseStarfallCheckOutput, parseStylelintJson, splitCommandArgs } from './core/tools';
 
 export interface ToolsController {
   disposables: vscode.Disposable[];
   runStylelintFile(uri: vscode.Uri): Promise<void>;
   runStylelintWorkspace(): Promise<void>;
+  runStarfallCheck(): Promise<void>;
   formatExternal(document: vscode.TextDocument, engine: 'prettier' | 'biome'): Promise<string | undefined>;
 }
 
@@ -51,8 +52,10 @@ function execStdin(
 
 export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   const diags = vscode.languages.createDiagnosticCollection('OpenCSS (Stylelint)');
+  const sfDiags = vscode.languages.createDiagnosticCollection('OpenCSS (Starfall)');
   const activeChildren = new Set<ChildProcess>();
   const inFlightStylelint = new Set<string>();
+  let starfallInFlight = false;
   let disposed = false;
 
   const runStylelint = async (targets: string[], cwd: string, uri?: vscode.Uri): Promise<void> => {
@@ -121,6 +124,53 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     }
   };
 
+  const runStarfallCheck = async (): Promise<void> => {
+    if (disposed || starfallInFlight) return;
+    if (!vscode.workspace.isTrusted) {
+      void vscode.window.showWarningMessage(vscode.l10n.t('Workspace must be trusted to run StarfallCSS CLI checks.'));
+      return;
+    }
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) return;
+    starfallInFlight = true;
+    try {
+      sfDiags.clear();
+      for (const f of folders) {
+        if (disposed) return;
+        const cwd = f.uri.fsPath;
+        const custom = vscode.workspace.getConfiguration('opencss', f.uri).get<string>('starfall.command', '').trim();
+        const parts = custom ? splitCommandArgs(custom) : [resolveBin(cwd, 'starfall')];
+        const [bin, ...baseArgs] = parts;
+        const args = [...baseArgs, 'check'];
+        log.info(`Running Starfall check: ${bin} ${args.join(' ')}`);
+        const { stdout, stderr } = await execStdin(bin, args, cwd, activeChildren);
+        if (disposed) return;
+        const items = parseStarfallCheckOutput(`${stdout}\n${stderr}`);
+        const byFile = new Map<string, vscode.Diagnostic[]>();
+        for (const item of items) {
+          const absFile = resolvePath(cwd, item.file);
+          const list = byFile.get(absFile) ?? [];
+          if (list.length >= 500) continue;
+          const line = Math.max(0, item.line - 1);
+          const d = new vscode.Diagnostic(
+            new vscode.Range(line, 0, line, 200),
+            item.message,
+            vscode.DiagnosticSeverity.Warning,
+          );
+          d.source = 'StarfallCSS';
+          d.code = item.rule;
+          list.push(d);
+          byFile.set(absFile, list);
+        }
+        for (const [file, list] of byFile) {
+          sfDiags.set(vscode.Uri.file(file), list);
+        }
+      }
+    } finally {
+      starfallInFlight = false;
+    }
+  };
+
   const formatExternal = async (document: vscode.TextDocument, engine: 'prettier' | 'biome'): Promise<string | undefined> => {
     if (!vscode.workspace.isTrusted) return undefined;
     const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? process.cwd();
@@ -136,12 +186,19 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   };
 
   const saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
-    if (!['css', 'scss', 'less', 'postcss'].includes(doc.languageId)) return;
-    const mode = vscode.workspace.getConfiguration('opencss', doc.uri).get<string>('stylelint.run', 'never');
-    if (mode === 'onSave') void runStylelintFile(doc.uri);
+    const isStyle = ['css', 'scss', 'less', 'postcss', 'starfall'].includes(doc.languageId);
+    if (isStyle) {
+      const mode = vscode.workspace.getConfiguration('opencss', doc.uri).get<string>('stylelint.run', 'never');
+      if (mode === 'onSave') void runStylelintFile(doc.uri);
+    }
+    const sfMode = vscode.workspace.getConfiguration('opencss', doc.uri).get<string>('starfall.check', 'never');
+    if (sfMode === 'onSave' && (doc.uri.fsPath.toLowerCase().endsWith('.sf.css') || doc.uri.fsPath.toLowerCase().endsWith('.sf') || ['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'twig', 'php'].includes(doc.languageId))) {
+      void runStarfallCheck();
+    }
   });
 
   const analyseCmd = vscode.commands.registerCommand('opencss.analyseWorkspace', () => runStylelintWorkspace());
+  const starfallCheckCmd = vscode.commands.registerCommand('opencss.starfallCheck', () => runStarfallCheck());
 
   const cleanup = new vscode.Disposable(() => {
     disposed = true;
@@ -153,9 +210,10 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   });
 
   return {
-    disposables: [cleanup, diags, saveWatcher, analyseCmd],
+    disposables: [cleanup, diags, sfDiags, saveWatcher, analyseCmd, starfallCheckCmd],
     runStylelintFile,
     runStylelintWorkspace,
+    runStarfallCheck,
     formatExternal,
   };
 }

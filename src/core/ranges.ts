@@ -101,7 +101,7 @@ export function documentLinks(ast: Stylesheet, src: string): DocLink[] {
     if (node.kind === 'AtRule' && (node.name === 'import' || node.name === 'use' || node.name === 'forward' || node.name === 'reference' || node.name === 'source')) {
       const m = /url\(\s*['"]?([^'")\s]+)['"]?\s*\)|['"]([^'"]+)['"]/i.exec(node.prelude);
       const target = m?.[1] ?? m?.[2];
-      if (target && !target.startsWith('data:')) {
+      if (target && !target.startsWith('data:') && !target.startsWith('starfall:')) {
         const idx = src.indexOf(target, node.preludeSpan.start);
         if (idx >= 0) out.push({ start: idx, end: idx + target.length, target });
       }

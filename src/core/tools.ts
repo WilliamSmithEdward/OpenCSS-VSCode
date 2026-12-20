@@ -81,3 +81,29 @@ export function parseStylelintJson(raw: string): ExternalDiagnostic[] {
   }
   return out;
 }
+
+/**
+ * Parses `starfall check` CLI output lines of the form:
+ * `[rel/path/file.tsx:42] Unknown token "foo". Did you mean "bar"?`
+ */
+export function parseStarfallCheckOutput(raw: string): ExternalDiagnostic[] {
+  const out: ExternalDiagnostic[] = [];
+  const MAX_STARFALL_DIAGS = 5000;
+  for (const line of raw.split(/\r?\n/)) {
+    if (out.length >= MAX_STARFALL_DIAGS) break;
+    const m = /^\[([^:\]]+):(\d+)\]\s*(.+)$/.exec(line.trim());
+    if (!m) continue;
+    const file = m[1].trim();
+    if (file === 'template') continue;
+    const lineNum = Math.max(1, parseInt(m[2], 10) || 1);
+    out.push({
+      file,
+      line: lineNum,
+      column: 1,
+      severity: 'warning',
+      rule: 'starfall-check',
+      message: m[3].trim(),
+    });
+  }
+  return out;
+}
