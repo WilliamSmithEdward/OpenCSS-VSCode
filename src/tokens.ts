@@ -9,7 +9,7 @@ import { parseColor } from './core/color';
 import type { CssSymbol, CssSymbolKind } from './core/symbols';
 import { rangeOf, type Workspace } from './workspace';
 
-type GroupId = 'custom-property' | 'layer' | 'keyframes' | 'container' | 'scss-var' | 'scss-mixin' | 'scss-function' | 'less-var';
+type GroupId = 'custom-property' | 'sf-template' | 'sf-macro' | 'layer' | 'keyframes' | 'container' | 'scss-var' | 'scss-mixin' | 'scss-function' | 'less-var';
 
 interface GroupNode {
   nodeKind: 'group';
@@ -27,6 +27,8 @@ type TreeNode = GroupNode | SymbolNode;
 
 const GROUPS: readonly GroupNode[] = [
   { nodeKind: 'group', id: 'custom-property', label: 'Custom Properties (--*)', icon: 'symbol-variable' },
+  { nodeKind: 'group', id: 'sf-template', label: 'Starfall Templates (@template)', icon: 'sparkle' },
+  { nodeKind: 'group', id: 'sf-macro', label: 'Starfall Macros (@macro)', icon: 'symbol-method' },
   { nodeKind: 'group', id: 'layer', label: 'Cascade Layers (@layer)', icon: 'layers' },
   { nodeKind: 'group', id: 'keyframes', label: 'Animations (@keyframes)', icon: 'play-circle' },
   { nodeKind: 'group', id: 'container', label: 'Containers (@container)', icon: 'layout' },

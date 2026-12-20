@@ -61,6 +61,20 @@ const ACTIONS: readonly ActionRow[] = [
   },
   {
     kind: 'action',
+    label: 'StarfallCSS: Explain data-sf',
+    tip: 'Explain every token and @layer tier in the active data-sf attribute.',
+    icon: 'sparkle',
+    command: 'opencss.starfallExplain',
+  },
+  {
+    kind: 'action',
+    label: 'StarfallCSS: Check Workspace',
+    tip: 'Run starfall check across .sf.css templates and data-sf markup (trusted workspaces only).',
+    icon: 'checklist',
+    command: 'opencss.starfallCheck',
+  },
+  {
+    kind: 'action',
     label: 'OpenCSS Settings',
     tip: 'Open the native-themed OpenCSS Settings page.',
     icon: 'gear',

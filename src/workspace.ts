@@ -20,8 +20,8 @@ const MAX_DISK_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_SINGLE_CACHED_DOC_BYTES = 1_000_000;
 const MAX_OPEN_PARSE_BYTES = 4_000_000;
 const MAX_EXCLUDE_CACHE_ENTRIES = 16;
-const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss}';
-const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss']);
+const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss,sf}';
+const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss', 'starfall']);
 const utf8Decoder = new TextDecoder('utf-8');
 
 export type Text = Pick<Doc, 'src'>;

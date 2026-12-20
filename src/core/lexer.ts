@@ -4,7 +4,7 @@
  * SCSS/Less `//` comments, `$vars`, `#{...}` / `@{...}` interpolation, and modern CSS4 tokens.
  */
 
-export type Dialect = 'css' | 'scss' | 'less' | 'postcss';
+export type Dialect = 'css' | 'scss' | 'less' | 'postcss' | 'starfall';
 
 export type TokenKind =
   | 'ident'
@@ -158,10 +158,11 @@ function scanNumber(src: string, i: number, len: number): number {
 }
 
 export function dialectForPath(filePath: string, languageId?: string): Dialect {
+  const lower = filePath.toLowerCase();
+  if (languageId === 'starfall' || lower.endsWith('.sf.css') || lower.endsWith('.sf')) return 'starfall';
   if (languageId === 'scss') return 'scss';
   if (languageId === 'less') return 'less';
   if (languageId === 'postcss') return 'postcss';
-  const lower = filePath.toLowerCase();
   if (lower.endsWith('.scss')) return 'scss';
   if (lower.endsWith('.less')) return 'less';
   if (lower.endsWith('.pcss') || lower.endsWith('.postcss')) return 'postcss';
@@ -284,11 +285,17 @@ export function lex(src: string, dialect: Dialect = 'css'): LexResult {
       continue;
     }
 
-    // SCSS variable $var
+    // SCSS / Starfall variable `$var` (in Starfall, supports dotted token paths like `$color.primary`, `$radius.2xl`)
     if (c === 36 && dialect !== 'less') { // '$'
       const start = i;
       if (wouldStartIdent(src, i + 1, len)) {
         i = scanIdent(src, i + 1, len);
+        if (dialect === 'starfall') {
+          while (i + 1 < len && src.charCodeAt(i) === 46 && (isIdentChar(src.charCodeAt(i + 1)))) {
+            i++; // consume '.'
+            while (i < len && isIdentChar(src.charCodeAt(i))) i++;
+          }
+        }
         tokens.push({ kind: 'var-scss', start, end: i, text: src.slice(start, i) });
         continue;
       }

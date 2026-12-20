@@ -22,7 +22,12 @@ export type CssSymbolKind =
   | 'scss-mixin'
   | 'scss-function'
   | 'scss-placeholder'
-  | 'less-var';
+  | 'less-var'
+  | 'sf-template'
+  | 'sf-macro'
+  | 'sf-slot'
+  | 'sf-variant'
+  | 'sf-block';
 
 export interface CssSymbol {
   kind: CssSymbolKind;
@@ -351,12 +356,12 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
       return;
     }
 
-    if (name === 'mixin' || name === 'function') {
+    if (name === 'mixin' || name === 'function' || (ast.dialect === 'starfall' && name === 'macro')) {
       const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)\s*(\([^)]*\))?/.exec(prelude);
       if (m) {
         const idx = src.indexOf(m[1], at.preludeSpan.start);
         symbols.push({
-          kind: name === 'mixin' ? 'scss-mixin' : 'scss-function',
+          kind: name === 'macro' ? 'sf-macro' : name === 'mixin' ? 'scss-mixin' : 'scss-function',
           name: m[1],
           uri,
           span: { start: at.start, end: at.end },
@@ -365,6 +370,65 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         });
       }
       if (at.body) visitStatements(at.body, selectorChain, [...atContext, `@${name} ${m?.[1] ?? ''}`.trim()], depth + 1);
+      return;
+    }
+
+    if (ast.dialect === 'starfall' && name === 'template') {
+      const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)(?:\s*(\([^)]*\)))?(?:\s+extends\s+([a-zA-Z0-9_,\s-]+))?/.exec(prelude);
+      if (m) {
+        const tplName = m[1];
+        const idx = src.indexOf(tplName, at.preludeSpan.start);
+        const extendsList = m[3]?.trim();
+        symbols.push({
+          kind: 'sf-template',
+          name: tplName,
+          uri,
+          span: { start: at.start, end: at.end },
+          nameSpan: idx >= 0 ? { start: idx, end: idx + tplName.length } : at.preludeSpan,
+          params: m[2],
+          syntax: extendsList, // stores `extends` parent list for inheritance lookup
+        });
+        if (at.body) {
+          visitStatements(at.body, selectorChain, [...atContext, `@template ${tplName}`], depth + 1);
+        }
+        return;
+      }
+    }
+
+    if (ast.dialect === 'starfall' && (name === 'slot' || name === 'variant' || name === 'block')) {
+      const ownerTpl = [...atContext].reverse().find((c) => c.startsWith('@template '))?.slice('@template '.length);
+      const cleanName = prelude.trim();
+      if (cleanName) {
+        const idx = src.indexOf(cleanName, at.preludeSpan.start);
+        const kind: CssSymbolKind = name === 'slot' ? 'sf-slot' : name === 'variant' ? 'sf-variant' : 'sf-block';
+        symbols.push({
+          kind,
+          name: cleanName,
+          uri,
+          span: { start: at.start, end: at.end },
+          nameSpan: idx >= 0 ? { start: idx, end: idx + cleanName.length } : at.preludeSpan,
+          context: ownerTpl,
+        });
+      }
+      // Also index sub-variants inside grouped `@variant tone { subtle { ... } }`
+      if (name === 'variant' && at.body) {
+        for (const child of at.body) {
+          if (child.kind === 'Rule' && /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(child.selector.trim())) {
+            const sub = child.selector.trim();
+            symbols.push({
+              kind: 'sf-variant',
+              name: sub,
+              uri,
+              span: { start: child.start, end: child.end },
+              nameSpan: child.selectorSpan,
+              context: ownerTpl ? `${ownerTpl} (${cleanName})` : cleanName,
+            });
+          }
+        }
+      }
+      if (at.body) {
+        visitStatements(at.body, selectorChain, [...atContext, `@${name} ${cleanName}`.trim()], depth + 1);
+      }
       return;
     }
 

@@ -175,6 +175,15 @@ export const SECTIONS: Section[] = [
       { key: 'stylelint.command', label: 'Stylelint Command Override', description: 'Custom Stylelint CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'stylelint' },
       { key: 'prettier.command', label: 'Prettier Command Override', description: 'Custom Prettier CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'prettier' },
       { key: 'biome.command', label: 'Biome Command Override', description: 'Custom Biome CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'biome' },
+      {
+        key: 'starfall.check',
+        label: 'StarfallCSS CLI Check',
+        description: 'Run `starfall check` automatically on save or manually via command (trusted workspaces only).',
+        type: 'enum',
+        defaultValue: 'never',
+        options: [{ value: 'never', label: 'Never (Manual Only)' }, { value: 'onSave', label: 'On Save' }],
+      },
+      { key: 'starfall.command', label: 'StarfallCSS Command Override', description: 'Custom StarfallCSS CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'starfall' },
     ],
   },
 ];

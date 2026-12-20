@@ -159,7 +159,9 @@ export function checkDoc(
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
         if (stmt.body.length === 0) {
-          emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end);
+          if (ast.dialect !== 'starfall') {
+            emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end);
+          }
         } else {
           checkBlock(stmt.body, parentAt, undefined, depth + 1);
         }
@@ -229,8 +231,8 @@ export function checkDoc(
 
       seenProps.set(prop, stmt);
 
-      // Redundant unit on zero (skip custom properties, @property, calc/min/max/clamp)
-      if (!isCustom && !isPreprocVar && parentAt !== 'property' && stmt.value && !/\b(?:calc|min|max|clamp)\(/i.test(stmt.value)) {
+      // Redundant unit on zero (skip custom properties, @property, calc/min/max/clamp, and Starfall pipe expressions)
+      if (!isCustom && !isPreprocVar && parentAt !== 'property' && stmt.value && !/\b(?:calc|min|max|clamp)\(/i.test(stmt.value) && !(ast.dialect === 'starfall' && stmt.value.includes('|'))) {
         ZERO_LENGTH_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = ZERO_LENGTH_RE.exec(stmt.value)) !== null) {

@@ -18,6 +18,11 @@ import type { Index } from './index';
 import { dialectForPath, type Comment, type Dialect, type Token } from './lexer';
 import { parse, type ParseError } from './parser';
 import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
+import {
+  STARFALL_DEFAULT_TOKENS, STARFALL_DIRECTIVES, STARFALL_DIRECTIVE_MAP, STARFALL_MODIFIERS,
+  STARFALL_PIPES, STARFALL_PIPE_MAP, STARFALL_STATES, STARFALL_STATE_MAP, STARFALL_UI_MAP,
+  STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
+} from './starfall';
 import { extractSymbols, type CssSymbol, type CssSymbolKind, type FileInfo } from './symbols';
 
 export interface Doc {
@@ -230,7 +235,25 @@ export class Service {
         }
       }
       if ((leaf.name === 'include' || leaf.name === 'mixin') && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        if (doc.dialect === 'starfall' && leaf.name === 'include' && this.index.find('sf-macro', tok.text).length > 0) {
+          return { kind: 'sf-macro', name: tok.text, span: { start: tok.start, end: tok.end } };
+        }
         return { kind: 'scss-mixin', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && (leaf.name === 'template' || leaf.name === 'use') && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end && tok.text !== 'extends') {
+        return { kind: 'sf-template', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && leaf.name === 'macro' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        return { kind: 'sf-macro', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && leaf.name === 'slot' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        return { kind: 'sf-slot', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && leaf.name === 'variant' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        return { kind: 'sf-variant', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && leaf.name === 'block' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        return { kind: 'sf-block', name: tok.text, span: { start: tok.start, end: tok.end } };
       }
       if (leaf.name === 'function' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
         return { kind: 'scss-function', name: tok.text, span: { start: tok.start, end: tok.end } };
@@ -323,25 +346,55 @@ export class Service {
       return { markdown: lines.join('\n\n'), span: { start: tok.start, end: tok.end } };
     }
 
-    // 2. SCSS variable / mixin / function / placeholder or Less variable
+    // 2. SCSS / Starfall variable, mixin, placeholder, or Less variable
     if (tok && (tok.kind === 'var-scss' || tok.kind === 'placeholder' || (doc.dialect === 'less' && tok.kind === 'at-keyword' && !AT_RULES.has(tok.text.slice(1).toLowerCase())))) {
       const kind: CssSymbolKind =
         tok.kind === 'var-scss' ? 'scss-var'
           : tok.kind === 'placeholder' ? 'scss-placeholder'
             : 'less-var';
       const defs = this.index.find(kind, tok.text);
-      if (defs.length === 0) return undefined;
+      if (defs.length === 0) {
+        if (doc.dialect === 'starfall' && tok.kind === 'var-scss') {
+          const defTok = STARFALL_DEFAULT_TOKENS.find((t) => t.name === tok.text);
+          if (defTok) {
+            return {
+              markdown: `\`\`\`css\n${defTok.name}\n\`\`\`\n\n${defTok.description}`,
+              span: { start: tok.start, end: tok.end },
+            };
+          }
+        }
+        return undefined;
+      }
       const d = defs[0];
       const val = d.value ? `: ${d.value}` : '';
+      const lines = [`\`\`\`scss\n${d.name}${val}\n\`\`\``];
+      const parsedColor = d.value ? parseColor(d.value) : undefined;
+      if (parsedColor) {
+        lines.push([
+          `**Hex** \`${formatHex(parsedColor)}\``,
+          `**RGB** \`${formatRgb(parsedColor)}\``,
+          `**OKLCH** \`${formatOklch(parsedColor)}\``,
+        ].join('  \n'));
+      }
+      lines.push(`Defined in ${defs.length} location${defs.length > 1 ? 's' : ''}.`);
       return {
-        markdown: `\`\`\`scss\n${d.name}${val}\n\`\`\`\n\nDefined in ${defs.length} location${defs.length > 1 ? 's' : ''}.`,
+        markdown: lines.join('\n\n'),
         span: { start: tok.start, end: tok.end },
       };
     }
 
-    // 3. At-rule hover (`@layer`, `@container`, `@scope`, `@property`, `@media`, etc.)
+    // 3. At-rule hover (`@layer`, `@container`, `@scope`, `@property`, `@media`, Starfall `@template`/`@state`/`@block`/`@slot`/`@variant`/`@macro`, etc.)
     if (leaf?.kind === 'AtRule') {
       if (offset >= leaf.nameSpan.start && offset <= leaf.nameSpan.end) {
+        if (doc.dialect === 'starfall') {
+          const sfDir = STARFALL_DIRECTIVE_MAP.get(leaf.name);
+          if (sfDir) {
+            return {
+              markdown: `\`\`\`css\n${sfDir.syntax}\n\`\`\`\n\n${sfDir.description}`,
+              span: leaf.nameSpan,
+            };
+          }
+        }
         const info = AT_RULES.get(leaf.name);
         if (!info) return undefined;
         const lines: string[] = [`\`\`\`css\n${info.syntax ?? `@${info.name}`}\n\`\`\``, info.description];
@@ -350,6 +403,49 @@ export class Service {
         return { markdown: lines.join('\n\n'), span: leaf.nameSpan };
       }
       if (tok && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        if (doc.dialect === 'starfall') {
+          if (leaf.name === 'state') {
+            const rawState = tok.text.toLowerCase();
+            const isNeg = rawState.startsWith('not-');
+            const baseState = isNeg ? rawState.slice(4) : rawState;
+            const stInfo = STARFALL_STATE_MAP.get(baseState);
+            if (stInfo) {
+              const sel = isNeg ? `:not(${stInfo.selector})` : stInfo.selector;
+              return {
+                markdown: `\`\`\`css\n@state ${rawState}\n\`\`\`\n\nCompiles to \`${sel}\`\n\n${stInfo.description}`,
+                span: { start: tok.start, end: tok.end },
+              };
+            }
+          }
+          if ((leaf.name === 'template' || leaf.name === 'use') && tok.text !== 'extends') {
+            const wsTpl = this.index.find('sf-template', tok.text)[0];
+            const uiTpl = STARFALL_UI_MAP.get(tok.text);
+            if (wsTpl) {
+              const ext = wsTpl.syntax ? ` extends ${wsTpl.syntax}` : '';
+              const variants = this.index.allOfKind('sf-variant').filter((v) => v.context === tok.text || v.context?.startsWith(`${tok.text} (`)).map((v) => v.name);
+              const slots = this.index.allOfKind('sf-slot').filter((s) => s.context === tok.text).map((s) => `@${s.name}`);
+              const parts = [`\`\`\`css\n@template ${wsTpl.name}${wsTpl.params ?? ''}${ext}\n\`\`\``];
+              if (variants.length > 0) parts.push(`**Variants:** ${variants.slice(0, 10).map((v) => `\`${v}\``).join(', ')}`);
+              if (slots.length > 0) parts.push(`**Slots:** ${slots.slice(0, 10).map((s) => `\`${s}\``).join(', ')}`);
+              return { markdown: parts.join('\n\n'), span: { start: tok.start, end: tok.end } };
+            }
+            if (uiTpl) {
+              const parts = [`\`\`\`css\n@template ${uiTpl.name}${uiTpl.params ?? ''}${uiTpl.extends ? ` extends ${uiTpl.extends}` : ''}\n\`\`\``, uiTpl.description];
+              if (uiTpl.variants.length > 0) parts.push(`**Variants:** ${uiTpl.variants.map((v) => `\`${v}\``).join(', ')}`);
+              if (uiTpl.slots.length > 0) parts.push(`**Slots:** ${uiTpl.slots.map((s) => `\`@${s}\``).join(', ')}`);
+              return { markdown: parts.join('\n\n'), span: { start: tok.start, end: tok.end } };
+            }
+          }
+          if (leaf.name === 'include' || leaf.name === 'macro') {
+            const wsMac = this.index.find('sf-macro', tok.text)[0];
+            if (wsMac) {
+              return {
+                markdown: `\`\`\`css\n@macro ${wsMac.name}${wsMac.params ?? '()'}\n\`\`\`\n\nStarfallCSS macro.`,
+                span: { start: tok.start, end: tok.end },
+              };
+            }
+          }
+        }
         if (leaf.name === 'layer') {
           const defs = this.index.find('layer', tok.text);
           if (defs.length > 0) {
@@ -428,6 +524,17 @@ export class Service {
                 span: { start: tok.start, end: tok.end },
               };
             }
+          }
+        }
+
+        // StarfallCSS pipe filter hover (`$color.primary | alpha(40%)`, `210px | fluid(270px) | autofit`)
+        if (doc.dialect === 'starfall' && tok && tok.kind === 'ident' && leaf.value.includes('|')) {
+          const pipeInfo = STARFALL_PIPE_MAP.get(tok.text.toLowerCase());
+          if (pipeInfo) {
+            return {
+              markdown: `\`\`\`css\n| ${pipeInfo.signature}\n\`\`\`\n\n${pipeInfo.description}\n\n**Compiles to:** \`${pipeInfo.output}\``,
+              span: { start: tok.start, end: tok.end },
+            };
           }
         }
 
@@ -513,6 +620,16 @@ export class Service {
           documentation: info.description,
         });
       }
+      if (doc.dialect === 'starfall') {
+        for (const sf of STARFALL_DIRECTIVES) {
+          out.push({
+            label: `@${sf.name}`,
+            kind: 'keyword',
+            detail: 'StarfallCSS',
+            documentation: sf.description,
+          });
+        }
+      }
       if (doc.dialect === 'less') {
         let added = 0;
         for (const name of this.index.namesOf('less-var')) {
@@ -524,9 +641,80 @@ export class Service {
       return out;
     }
 
-    // 3. SCSS `@include ` -> mixins
+    // 2b. StarfallCSS `extends ` / `@use ` -> workspace + starfall:ui templates
+    if (doc.dialect === 'starfall' && (/\bextends\s+[a-zA-Z0-9_,\s-]*$/.test(beforeCursor) || /@use\s+[a-zA-Z0-9_-]*$/.test(beforeCursor))) {
+      const out: CompletionEntry[] = [];
+      const seen = new Set<string>();
+      for (const name of this.index.namesOf('sf-template')) {
+        seen.add(name);
+        const def = this.index.find('sf-template', name)[0];
+        out.push({
+          label: name,
+          kind: 'class',
+          detail: `@template ${name}${def?.params ?? ''}`,
+        });
+        if (out.length >= 200) break;
+      }
+      for (const ui of STARFALL_UI_TEMPLATES) {
+        if (seen.has(ui.name)) continue;
+        out.push({
+          label: ui.name,
+          kind: 'class',
+          detail: `starfall:ui ${ui.params ?? ''}`.trim(),
+          documentation: ui.description,
+        });
+      }
+      return out;
+    }
+
+    // 2c. StarfallCSS `@state ` -> supported state names
+    if (doc.dialect === 'starfall' && /@state\s+[a-zA-Z0-9_-]*$/.test(beforeCursor)) {
+      return STARFALL_STATES.map((s) => ({
+        label: s.name,
+        kind: 'keyword' as const,
+        detail: s.selector,
+        documentation: s.description,
+      }));
+    }
+
+    // 2d. StarfallCSS `@apply ` -> canonical utilities & modifiers
+    if (doc.dialect === 'starfall' && /@apply\s+[^;]*$/.test(beforeCursor)) {
+      const out: CompletionEntry[] = [];
+      for (const u of STARFALL_UTILITIES) {
+        out.push({ label: u.token, kind: 'value', detail: u.category, documentation: `\`${u.css}\`` });
+      }
+      for (const m of STARFALL_MODIFIERS) {
+        out.push({ label: m.prefix, kind: 'keyword', detail: `@layer ${m.layer}`, documentation: m.description });
+      }
+      return out;
+    }
+
+    // 2e. StarfallCSS pipe filter completion after `|` in a declaration value
+    if (doc.dialect === 'starfall' && /:\s*[^;{}]*\|\s*[a-zA-Z-]*$/.test(beforeCursor)) {
+      return STARFALL_PIPES.map((p) => ({
+        label: p.name,
+        kind: 'function' as const,
+        detail: p.signature,
+        documentation: `${p.description}\n\nCompiles to: \`${p.output}\``,
+        insertText: p.insertText,
+        isSnippet: p.insertText.includes('$1'),
+      }));
+    }
+
+    // 3. SCSS `@include ` -> mixins (and Starfall `@macro`s)
     if (/@include\s+[a-zA-Z0-9_-]*$/.test(beforeCursor)) {
       const out: CompletionEntry[] = [];
+      if (doc.dialect === 'starfall') {
+        for (const name of this.index.namesOf('sf-macro')) {
+          const def = this.index.find('sf-macro', name)[0];
+          out.push({
+            label: name,
+            kind: 'function',
+            detail: `@macro ${name}${def?.params ?? '()'}`,
+          });
+          if (out.length >= 200) break;
+        }
+      }
       for (const name of this.index.namesOf('scss-mixin')) {
         const def = this.index.find('scss-mixin', name)[0];
         out.push({
@@ -726,12 +914,21 @@ export class Service {
         sortText: `1_${fn.name}`,
       });
     }
-    if (doc.dialect === 'scss') {
+    if (doc.dialect === 'scss' || doc.dialect === 'starfall') {
       let added = 0;
+      const seen = new Set<string>();
       for (const v of this.index.namesOf('scss-var')) {
+        seen.add(v);
         const def = this.index.find('scss-var', v)[0];
-        out.push({ label: v, kind: 'variable', detail: def?.value, sortText: `0_${v}` });
+        const isColor = def?.value ? parseColor(def.value) !== undefined : false;
+        out.push({ label: v, kind: isColor ? 'color' : 'variable', detail: def?.value, sortText: `0_${v}` });
         if (++added >= 200) break;
+      }
+      if (doc.dialect === 'starfall') {
+        for (const dt of STARFALL_DEFAULT_TOKENS) {
+          if (seen.has(dt.name)) continue;
+          out.push({ label: dt.name, kind: 'variable', detail: 'StarfallCSS token', documentation: dt.description, sortText: `0_sf_${dt.name}` });
+        }
       }
     }
     if (doc.dialect === 'less') {
@@ -824,7 +1021,11 @@ export class Service {
           }
         } else if (target.kind === 'id' && tok.kind === 'hash' && tok.text === target.name) {
           out.push({ uri: d.uri, span: { start: tok.start, end: tok.end } });
-        } else if ((target.kind === 'keyframes' || target.kind === 'layer' || target.kind === 'container' || target.kind === 'scss-mixin' || target.kind === 'scss-function') && tok.kind === 'ident' && tok.text === target.name) {
+        } else if (
+          (target.kind === 'keyframes' || target.kind === 'layer' || target.kind === 'container' || target.kind === 'scss-mixin' || target.kind === 'scss-function' || target.kind === 'sf-template' || target.kind === 'sf-macro' || target.kind === 'sf-slot' || target.kind === 'sf-variant' || target.kind === 'sf-block') &&
+          tok.kind === 'ident' &&
+          tok.text === target.name
+        ) {
           out.push({ uri: d.uri, span: { start: tok.start, end: tok.end } });
         }
       }
@@ -960,6 +1161,20 @@ export class Service {
               color: parsed,
               isVarRef: true,
             });
+          }
+        }
+      }
+      // 3. Resolved StarfallCSS `$color.*` token color swatches in `.sf.css`
+      if (doc.dialect === 'starfall' && node.value.includes('$')) {
+        const sfVarRe = /\$[a-zA-Z_-][a-zA-Z0-9_.-]*/g;
+        let sm: RegExpExecArray | null;
+        while ((sm = sfVarRe.exec(node.value)) !== null) {
+          const def = this.index.find('scss-var', sm[0])[0];
+          if (!def?.value) continue;
+          const parsed = parseColor(def.value);
+          if (parsed) {
+            const start = node.valueSpan.start + sm.index;
+            out.push({ span: { start, end: start + sm[0].length }, color: parsed, isVarRef: true });
           }
         }
       }
