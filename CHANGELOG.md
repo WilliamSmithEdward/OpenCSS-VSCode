@@ -2,6 +2,12 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.1.0
+
+- **Full StarfallCSS integration (`.sf.css` / `.sf`)**: First-class dialect support with `//` comments, dotted `$color.primary` / `$radius.2xl` tokens, `@template` inheritance (`extends`), `@block` (with parent block completion on `extends`), `@parent`, `@slot`, compound and grouped `@variant`, `@default`, `@state` (all 23 states with compiled CSS selectors), bare and initialized `@vars`, `@macro`, `@theme`, `@apply`, all 28 `|` pipe filters, live `$color.*` swatches, token-verified formatting, and 3 StarfallCSS snippets.
+- **Tight `data-sf` and `sf()` markup intelligence**: Completions (workspace + all 23 built-in `starfall:ui` templates, scoped/inherited variants, `@slot`s, reactive `$var:` properties, canonical utilities, and modifiers), 8-tier `@layer` hovers, Go to Definition into `.sf.css`, inline WCAG 2.1 AA warning + 1-click quick fix for `bg:primary` + `text:white` -> `bg:brand text:on-brand`, and a zero-dependency **StarfallCSS: Explain data-sf Attribute** command across HTML, JSX, TSX, Vue, Svelte, Astro, PHP, Twig, Blade, JS, and TS.
+- **Explorer & CLI**: Added Starfall Templates and Macros groups to the Design Tokens & Symbols Explorer plus optional trusted-workspace `starfall check` CLI integration (`opencss.starfall.check`, `opencss.starfall.command`, `opencss.starfallCheck`).
+
 ## 1.0.3
 
 - Automated OIDC Trusted Publishing in CI to both the Visual Studio Code Marketplace and Open VSX (publishing the exact scanned and SLSA-attested `.vsix` from each release).
