@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { checkDoc } from './checks';
+import { formatCss } from './format';
 import { Index } from './index';
 import { dialectForPath } from './lexer';
 import { markupContextAt } from './markup';
 import { documentLinks } from './ranges';
 import { openDoc, Service } from './service';
-import { explainDataSfToken, findDataSfContrastIssue, parseDataSfTokens } from './starfall';
+import { explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens } from './starfall';
 import { parseStarfallCheckOutput } from './tools';
 
 const SAMPLE_SF = `// StarfallCSS sample template
@@ -164,5 +165,52 @@ describe('StarfallCSS integration', () => {
     expect(diags[0].file).toBe('src/App.tsx');
     expect(diags[0].line).toBe(42);
     expect(diags[0].message).toContain('Did you mean "pad:4"?');
+  });
+
+  it('supports bare @vars, compound @variant, parent @block & @default completions, file-wide data-sf diagnostics, and .sf.css formatting', () => {
+    const sfSrc = `@template card {
+  @vars {
+    $tint: $color.primary;
+    $mx;
+  }
+  @block layout { @apply col gap:4; }
+  @block surface { background: $color.surface; }
+  @variant outline + compact { border: 1px solid $color.primary; }
+}
+`;
+    const baseDoc = openDoc('file:///app/card.sf.css', sfSrc);
+    expect(baseDoc.errors).toEqual([]);
+    const index = new Index();
+    index.set(baseDoc.info);
+    const service = new Service(index);
+
+    // Bare `$mx;` and `$tint` both indexed cleanly
+    expect(index.find('scss-var', '$mx')).toHaveLength(1);
+    expect(index.find('scss-var', '$tint')).toHaveLength(1);
+    // Compound `@variant outline + compact` indexes both `outline` and `compact`
+    expect(index.find('sf-variant', 'outline')).toHaveLength(1);
+    expect(index.find('sf-variant', 'compact')).toHaveLength(1);
+
+    // `@block ` completion inside `@template child extends card` suggests parent blocks
+    const childDoc = openDoc('file:///app/child.sf.css', '@template child extends card {\n  @block \n}');
+    const blockItems = service.complete(childDoc, childDoc.src.indexOf('@block ') + 7);
+    expect(blockItems.some((c) => c.label === 'layout')).toBe(true);
+    expect(blockItems.some((c) => c.label === 'surface')).toBe(true);
+
+    // `@default ` completion inside `@template card` suggests its variants
+    const defDoc = openDoc('file:///app/def.sf.css', '@template card {\n  @default \n}');
+    const defItems = service.complete(defDoc, defDoc.src.indexOf('@default ') + 9);
+    expect(defItems.some((c) => c.label === 'outline')).toBe(true);
+    expect(defItems.some((c) => c.label === 'compact')).toBe(true);
+
+    // File-wide `data-sf` WCAG contrast diagnostic scanner
+    const markup = `<button data-sf="ui-btn | bg:primary text:white">Bad</button>\n<button data-sf="ui-btn | bg:brand text:on-brand">Good</button>`;
+    expect(findAllDataSfContrastIssues(markup)).toHaveLength(1);
+
+    // Token-verified formatter formats `.sf.css` cleanly without refusal
+    const formatted = formatCss(SAMPLE_SF, 'starfall');
+    expect(formatted).toBeDefined();
+    expect(formatted).toContain('@template glass-panel extends panel');
+    expect(formatted).toContain('$color.primary | alpha(72%)');
   });
 });

@@ -23,7 +23,7 @@ import {
 } from './core/service';
 import { resolveNestedSelector } from './core/specificity';
 import {
-  explainDataSfToken, findDataSfContrastIssue, parseDataSfTokens,
+  explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens,
   STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
 } from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
@@ -274,15 +274,47 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     diags.set(uri, items);
   };
 
+  const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade']);
+  const computeMarkupDiagnostics = (document: vscode.TextDocument): void => {
+    if (disposed || !MARKUP_DIAG_LANGS.has(document.languageId)) return;
+    const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
+    if (!cfg.get<boolean>('markupIntegration', true) || !cfg.get<boolean>('diagnostics.enable', true)) {
+      diags.delete(document.uri);
+      return;
+    }
+    const issues = findAllDataSfContrastIssues(document.getText());
+    if (issues.length === 0) {
+      diags.delete(document.uri);
+      return;
+    }
+    const items = issues.map((iss) => {
+      const range = new vscode.Range(document.positionAt(iss.bgSpan.start), document.positionAt(iss.bgSpan.end));
+      const d = new vscode.Diagnostic(
+        range,
+        vscode.l10n.t('StarfallCSS WCAG 2.1 AA: avoid pairing `bg:primary` with `text:white`; use `bg:brand text:on-brand` for solid fills.'),
+        vscode.DiagnosticSeverity.Warning,
+      );
+      d.source = 'StarfallCSS';
+      d.code = 'starfall-wcag-contrast';
+      return d;
+    });
+    diags.set(document.uri, items);
+  };
+
   const diagTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const scheduleDiagnostics = (document: vscode.TextDocument): void => {
-    if (disposed || !isStyleLanguage(document.languageId)) return;
+    if (disposed) return;
+    const isStyle = isStyleLanguage(document.languageId);
+    const isMarkup = MARKUP_DIAG_LANGS.has(document.languageId);
+    if (!isStyle && !isMarkup) return;
     const key = document.uri.toString();
     const prev = diagTimers.get(key);
     if (prev) clearTimeout(prev);
     diagTimers.set(key, setTimeout(() => {
       diagTimers.delete(key);
-      if (!disposed && !document.isClosed) computeDiagnosticsForDoc(document.uri, workspace.doc(document));
+      if (disposed || document.isClosed) return;
+      if (isStyle) computeDiagnosticsForDoc(document.uri, workspace.doc(document));
+      else computeMarkupDiagnostics(document);
     }, 150));
   };
 
@@ -329,6 +361,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   for (const d of vscode.workspace.textDocuments) {
     if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+    else if (MARKUP_DIAG_LANGS.has(d.languageId)) computeMarkupDiagnostics(d);
   }
   updateStatusBar();
 
@@ -871,6 +904,20 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
                 pushItem(`@${slot}`, vscode.CompletionItemKind.Field, `@slot of ${ui.name}`, ui.description, `1_${slot}`);
               }
             }
+          } else if (prefix.startsWith('$')) {
+            for (const tplName of expanded) {
+              for (const v of workspace.index.allOfKind('scss-var')) {
+                if (v.context?.includes(`@template ${tplName}`)) {
+                  pushItem(`${v.name}:`, vscode.CompletionItemKind.Variable, `@vars of ${tplName}`, v.value ? `Default: \`${v.value}\`` : 'Reactive `@vars` property', `0_${v.name}`);
+                }
+              }
+              const ui = STARFALL_UI_MAP.get(tplName);
+              if (ui?.vars) {
+                for (const vn of ui.vars) {
+                  pushItem(`${vn}:`, vscode.CompletionItemKind.Variable, `@vars of ${ui.name}`, ui.description, `0_${vn}`);
+                }
+              }
+            }
           } else {
             for (const tplName of expanded) {
               for (const v of workspace.index.allOfKind('sf-variant')) {
@@ -929,7 +976,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         return new vscode.CompletionList(items, isIncomplete);
       },
     },
-    '"', "'", '`', ' ', '-', '@', ':', '|',
+    '"', "'", '`', ' ', '-', '@', ':', '|', '$',
   );
 
   const markupHover = vscode.languages.registerHoverProvider(MARKUP_SELECTOR, {
@@ -1255,6 +1302,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
     vscode.workspace.onDidOpenTextDocument((d) => {
       if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+      else if (MARKUP_DIAG_LANGS.has(d.languageId)) computeMarkupDiagnostics(d);
     }),
     vscode.workspace.onDidCloseTextDocument((d) => {
       const prev = diagTimers.get(d.uri.toString());

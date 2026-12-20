@@ -59,8 +59,10 @@ export function parse(src: string, dialect: Dialect = 'css'): ParseResult {
     const t0 = peek(0);
     const t1 = peek(1);
 
-    // SCSS variable declaration: `$foo: value;`
-    if (t0.kind === 'var-scss' && t1.kind === 'colon') return 'decl';
+    // SCSS / Starfall variable declaration: `$foo: value;` (in Starfall `@vars`, bare `$mx;` is also valid)
+    if (t0.kind === 'var-scss' && (t1.kind === 'colon' || (dialect === 'starfall' && (t1.kind === 'semicolon' || t1.kind === 'rbrace')))) {
+      return 'decl';
+    }
 
     // Less variable declaration: `@foo: value;` (not `@media` etc.)
     if (dialect === 'less' && t0.kind === 'at-keyword' && t1.kind === 'colon') return 'decl';
@@ -233,6 +235,20 @@ export function parse(src: string, dialect: Dialect = 'css'): ParseResult {
 
     if (peek().kind === 'colon') {
       pos++;
+    } else if (dialect === 'starfall' && property.startsWith('$') && (peek().kind === 'semicolon' || peek().kind === 'rbrace')) {
+      // Bare reactive variable declaration in Starfall `@vars { $mx; }`
+      const stmtEnd = peek().kind === 'semicolon' ? peek().end : propEnd;
+      if (peek().kind === 'semicolon') pos++;
+      return {
+        kind: 'Declaration',
+        property,
+        propertySpan,
+        value: '',
+        valueSpan: { start: propEnd, end: propEnd },
+        important: false,
+        start: propStart,
+        end: stmtEnd,
+      };
     } else {
       errors.push({ message: 'Expected `:` after property name', start: propStart, end: propEnd });
     }

@@ -36,6 +36,7 @@
   "Sort declarations in the active stylesheet using Concentric or alphabetical order.": "Sort declarations in the active stylesheet using Concentric or alphabetical order.",
   "Sort top-level @import, @use, and @forward statements in the active file.": "Sort top-level @import, @use, and @forward statements in the active file.",
   "StarfallCSS Token & @layer Breakdown": "StarfallCSS Token & @layer Breakdown",
+  "StarfallCSS WCAG 2.1 AA: avoid pairing `bg:primary` with `text:white`; use `bg:brand text:on-brand` for solid fills.": "StarfallCSS WCAG 2.1 AA: avoid pairing `bg:primary` with `text:white`; use `bg:brand text:on-brand` for solid fills.",
   "StarfallCSS: Check Workspace": "StarfallCSS: Check Workspace",
   "StarfallCSS: Explain data-sf": "StarfallCSS: Explain data-sf",
   "Stylesheets importing this file": "Stylesheets importing this file",

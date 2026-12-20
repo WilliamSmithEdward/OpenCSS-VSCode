@@ -9,8 +9,9 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/WilliamSmithEdward/OpenCSS-VSCode/badge)](https://scorecard.dev/viewer/?uri=github.com/WilliamSmithEdward/OpenCSS-VSCode)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/WilliamSmithEdward/OpenCSS-VSCode/blob/main/LICENSE)
 
-Fast, MIT-licensed CSS, SCSS, Less, CSS Modules, PostCSS, and Tailwind CSS
-language intelligence, Design Tokens Explorer, CSS Color 4 picker, specificity
+Fast, MIT-licensed CSS, SCSS, Less, CSS Modules, PostCSS, Tailwind CSS, and
+[StarfallCSS](https://williamsmithedward.github.io/StarfallCSS/) language
+intelligence, Design Tokens Explorer, CSS Color 4 picker, specificity
 calculator, Baseline compatibility checker, and token-verified formatter for
 VS Code, with zero third-party runtime dependencies, no account, no telemetry,
 and no paid tier.
@@ -23,7 +24,12 @@ and no paid tier.
   (`--*`), Tailwind CSS v3/v4 directives (`@theme`, `@utility`, `@apply`,
   escaped utility selectors), CSS Modules (`composes`), SCSS (`$variables`,
   `@mixin`, `@include`, `@function`, `@use`, `@forward`, `%placeholders`,
-  nested properties, `#{...}` interpolation), and Less (`@variables`, `@{...}`).
+  nested properties, `#{...}` interpolation), Less (`@variables`, `@{...}`),
+  and [StarfallCSS](https://williamsmithedward.github.io/StarfallCSS/) (`.sf.css`
+  / `.sf` `@template` inheritance, `@block`, `@parent`, `@slot`, `@variant`,
+  `@state`, `@vars`, `@macro`, `|` pipe filters, built-in `starfall:ui`
+  primitives, `data-sf` / `sf()` markup IntelliSense, 8-tier `@layer` explainer,
+  WCAG contrast checks, and optional trusted-workspace `starfall check` CLI).
 - **Color 4 & WCAG Accessibility**: Native VS Code color picker and inline
   swatches for Hex, `rgb()`, `hsl()`, `hwb()`, `oklab()`, `oklch()`, named
   colors, and resolved `var(--color-token)` references, with live Hex / RGB /
