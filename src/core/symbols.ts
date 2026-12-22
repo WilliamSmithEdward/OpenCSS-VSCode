@@ -402,8 +402,9 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
         const kind: CssSymbolKind = name === 'slot' ? 'sf-slot' : name === 'variant' ? 'sf-variant' : 'sf-block';
         const names = name === 'variant' && cleanName.includes('+')
           ? cleanName.split('+').map((s) => s.trim()).filter(Boolean)
-          : [cleanName];
+          : [name === 'slot' && cleanName.startsWith('@') ? cleanName.slice(1) : cleanName];
         for (const n of names) {
+          if (!n) continue;
           const idx = src.indexOf(n, at.preludeSpan.start);
           symbols.push({
             kind,
