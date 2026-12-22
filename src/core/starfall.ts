@@ -73,6 +73,17 @@ export function isStarfallPath(filePath: string): boolean {
   return lower.endsWith('.sf.css') || lower.endsWith('.sf');
 }
 
+export const STARFALL_LAYERS: readonly { name: string; tier: string; description: string }[] = [
+  { name: 'sf.reset', tier: 'reset', description: 'Baseline box-sizing and element resets (lowest cascade priority).' },
+  { name: 'sf.tokens', tier: 'tokens', description: 'Design system `@theme` CSS custom properties.' },
+  { name: 'sf.templates', tier: 'templates', description: 'Reusable `@template` base rules and `@default` variants.' },
+  { name: 'sf.slots', tier: 'slots', description: 'Donut-scoped (`@scope`) `@slot` child rules.' },
+  { name: 'sf.variants', tier: 'variants', description: 'Explicit `@variant` and compound variant overrides.' },
+  { name: 'sf.utilities', tier: 'utilities', description: 'Inline `data-sf` utility tokens, arbitrary `key:[val]`, and `[prop:val]`.' },
+  { name: 'sf.states', tier: 'states', description: 'Interactive `@state`, responsive `@md:`, container `@cq-md:`, and `@dark:` rules.' },
+  { name: 'sf.overrides', tier: 'overrides', description: 'Top-tier `!` override tokens without CSS `!important` wars.' },
+];
+
 export const STARFALL_DIRECTIVES: readonly StarfallDirectiveInfo[] = [
   { name: 'template', syntax: '@template name(params) extends parent { ... }', description: 'Declares a reusable Twig-style StarfallCSS component template emitted into `@layer sf.templates`.' },
   { name: 'block', syntax: '@block name { ... }', description: 'Declares a named overridable section inside a `@template` or `@slot`.' },
@@ -88,6 +99,8 @@ export const STARFALL_DIRECTIVES: readonly StarfallDirectiveInfo[] = [
   { name: 'include', syntax: '@include macro-name(args);', description: 'Expands a StarfallCSS `@macro` inside the current block.' },
   { name: 'apply', syntax: '@apply hstack between pad:4;', description: 'Applies canonical StarfallCSS utility tokens inside a `.sf.css` template, block, slot, or variant.' },
   { name: 'starfall', syntax: '@starfall;', description: 'PostCSS injection marker where compiled StarfallCSS layers are emitted.' },
+  { name: 'raw', syntax: '@raw(utilities) { ... }', description: 'Layer-safe raw CSS block emitted inside `@layer sf.<tier>` (defaults to `sf.utilities`).' },
+  { name: 'starting', syntax: '@starting { ... }', description: 'Shorthand for `@starting-style { ... }` entry transitions inside `.sf.css` templates.' },
   { name: 'dark', syntax: '@dark { ... }', description: 'Scoped dark-theme override block inside a `.sf.css` template.' },
   { name: 'light', syntax: '@light { ... }', description: 'Scoped light-theme override block inside a `.sf.css` template.' },
   { name: 'sm', syntax: '@sm { ... }', description: 'Responsive `@media (width >= 640px)` block inside a `.sf.css` template.' },
@@ -120,6 +133,7 @@ export const STARFALL_STATES: readonly StarfallStateInfo[] = [
   { name: 'open', selector: ':is([open], :popover-open, [aria-expanded="true"], [data-state="open"], [data-open="true"])', description: 'Native `<details>`/`[popover]`, ARIA, or Headless-UI open state.' },
   { name: 'closed', selector: ':is([aria-expanded="false"], [data-state="closed"])', description: 'Collapsed or closed disclosure state.' },
   { name: 'selected', selector: ':is([aria-selected="true"], [data-selected="true"], [data-state="active"])', description: 'Selected tab, option, or listbox item.' },
+  { name: 'pressed', selector: ':is([aria-pressed="true"], [data-pressed="true"])', description: 'WAI-ARIA toggle button pressed state.' },
   { name: 'checked', selector: ':is(:checked, [aria-checked="true"], [data-state="checked"])', description: 'Checked checkbox, radio, or switch state.' },
   { name: 'current', selector: ':is([aria-current="page"], [aria-current="true"], [data-active="true"])', description: 'Current navigation item or active route.' },
   { name: 'invalid', selector: ':is(:invalid, [aria-invalid="true"], [data-invalid])', description: 'Invalid form control state.' },
@@ -217,9 +231,13 @@ export const STARFALL_DEFAULT_TOKENS: readonly { name: string; description: stri
   { name: '$color.muted', description: 'Secondary copy foreground (>= 4.5:1).' },
   { name: '$color.subtle', description: 'Caption/metadata foreground (>= 4.5:1).' },
   { name: '$color.border', description: 'Default hairline border color.' },
+  { name: '$color.border-strong', description: 'Higher-contrast emphasized border color.' },
   { name: '$color.success', description: 'Semantic success color.' },
   { name: '$color.warning', description: 'Semantic warning color.' },
   { name: '$color.danger', description: 'Semantic danger/error color.' },
+  { name: '$shadow.sm', description: 'Subtle small elevation box-shadow token.' },
+  { name: '$shadow.md', description: 'Medium elevation box-shadow token.' },
+  { name: '$shadow.lg', description: 'Large elevation box-shadow token.' },
   { name: '$radius.sm', description: 'Small border radius token.' },
   { name: '$radius.md', description: 'Medium border radius token.' },
   { name: '$radius.lg', description: 'Large border radius token.' },
@@ -251,7 +269,7 @@ export const STARFALL_UTILITIES: readonly StarfallUtilityInfo[] = [
   { token: 'wrap', category: 'Flex', css: 'flex-wrap: wrap;' },
   { token: 'nowrap', category: 'Flex', css: 'flex-wrap: nowrap;' },
   { token: 'center', category: 'Flex', css: 'align-items: center;' },
-  { token: 'middle', category: 'Flex', css: 'align-items: center; justify-content: center;' },
+  { token: 'middle', category: 'Flex', css: 'display: flex; align-items: center; justify-content: center;' },
   { token: 'place-center', category: 'Flex', css: 'place-items: center;' },
   { token: 'between', category: 'Flex', css: 'justify-content: space-between;' },
   { token: 'around', category: 'Flex', css: 'justify-content: space-around;' },
@@ -355,6 +373,7 @@ export const STARFALL_UTILITIES: readonly StarfallUtilityInfo[] = [
   { token: 'overflow:auto', category: 'Layout', css: 'overflow: auto;' },
   { token: 'pointer', category: 'Interaction', css: 'cursor: pointer;' },
   { token: 'no-select', category: 'Interaction', css: 'user-select: none;' },
+  { token: 'select:none', category: 'Interaction', css: 'user-select: none;' },
   // Motion
   { token: 'transition', category: 'Motion', css: 'smooth curated transition on color, transform, and shadow' },
   { token: 'lift', category: 'Motion', css: 'transform: translateY(-2px);' },
@@ -397,6 +416,7 @@ export const STARFALL_MODIFIERS: readonly StarfallModifierInfo[] = [
   { prefix: 'open:', layer: 'sf.states', description: 'Matches `[open]`, `:popover-open`, `[aria-expanded="true"]`, `[data-state="open"]`.' },
   { prefix: 'closed:', layer: 'sf.states', description: 'Matches `[aria-expanded="false"]`, `[data-state="closed"]`.' },
   { prefix: 'selected:', layer: 'sf.states', description: 'Matches `[aria-selected="true"]`, `[data-selected="true"]`, `[data-state="active"]`.' },
+  { prefix: 'pressed:', layer: 'sf.states', description: 'Matches `[aria-pressed="true"]`, `[data-pressed="true"]` (WAI-ARIA toggle buttons).' },
   { prefix: 'checked:', layer: 'sf.states', description: 'Matches `:checked`, `[aria-checked="true"]`, `[data-state="checked"]`.' },
   { prefix: 'invalid:', layer: 'sf.states', description: 'Matches `:invalid`, `[aria-invalid="true"]`, `[data-invalid]`.' },
   { prefix: 'not-disabled:', layer: 'sf.states', description: 'Negated `disabled` state (`:not(...)`).' },
@@ -427,7 +447,25 @@ const UTILITY_PREFIX_HINTS: Readonly<Record<string, string>> = {
   outline: 'outline', 'outline-offset': 'outline-offset', accent: 'accent-color', caret: 'caret-color', resize: 'resize', opacity: 'opacity', backdrop: 'backdrop-filter blur',
   animate: 'keyframe animation', delay: 'transition/animation delay', duration: 'transition duration', stagger: 'staggered child entrance delay',
   aspect: 'aspect-ratio', fit: 'object-fit', justify: 'justify-content', items: 'align-items', self: 'align-self', shrink: 'flex-shrink',
+  cursor: 'cursor', select: 'user-select', pointer: 'pointer-events',
 };
+
+/** Expands StarfallCSS `[...]` escape syntax: `\_` -> literal `_`, unescaped `_` -> space, `$foo.bar` -> `var(--sf-foo-bar)`. */
+function expandArbitraryCss(raw: string): string {
+  const withTokens = raw.replace(/\$([a-zA-Z0-9_.-]+)/g, (_, name: string) => `var(--sf-${name.replace(/\./g, '-')})`);
+  let out = '';
+  for (let i = 0; i < withTokens.length; i++) {
+    if (withTokens[i] === '\\' && withTokens[i + 1] === '_') {
+      out += '_';
+      i++;
+    } else if (withTokens[i] === '_') {
+      out += ' ';
+    } else {
+      out += withTokens[i];
+    }
+  }
+  return out;
+}
 
 /**
  * Parses a `data-sf` attribute value into individual tokens with exact character offsets,
@@ -479,7 +517,7 @@ export function parseDataSfTokens(attrValue: string, baseOffset = 0): DataSfToke
       // Extract leading modifier prefixes (`hover:`, `@md:`, `not-disabled:`, `group-hover:`)
       // while preserving utility `prop:val` colons (`pad:4`, `bg:primary/15`, `$tint:#fff`)
       while (!rest.startsWith('[') && !rest.startsWith('$') && !rest.startsWith('@slot')) {
-        const m = /^(@(?:sm|md|lg|xl|2xl|cq-xs|cq-sm|cq-md|cq-lg|cq-xl|dark|light|motion-safe|motion-reduce|print)|(?:not-|group-|peer-)?(?:hover|focus|focus-within|active|disabled|busy|loading|open|closed|selected|checked|current|invalid|has-checked|has-focus|has-invalid|has-open|first|last|odd|even|empty|placeholder)):(.*)$/.exec(rest);
+        const m = /^(@(?:sm|md|lg|xl|2xl|cq-xs|cq-sm|cq-md|cq-lg|cq-xl|dark|light|motion-safe|motion-reduce|print)|(?:not-|group-|peer-)?(?:hover|focus|focus-within|active|disabled|busy|loading|open|closed|selected|pressed|checked|current|invalid|has-checked|has-focus|has-invalid|has-open|first|last|odd|even|empty|placeholder)):(.*)$/.exec(rest);
         if (!m) break;
         mods.push(m[1]);
         rest = m[2];
@@ -531,7 +569,7 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
   }
 
   if (tok.isArbitrary) {
-    const inner = tok.base.slice(1, -1).replace(/_/g, ' ');
+    const inner = expandArbitraryCss(tok.base.slice(1, -1));
     return {
       token: tok.raw,
       layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
@@ -591,11 +629,12 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
     };
   }
 
-  // 4. Parameterized utility (`pad:8`, `bg:primary/15`, `-mt:2`, `fluid-text:lg:3xl`)
+  // 4. Parameterized utility (`pad:8`, `bg:primary/15`, `-mt:2`, `fluid-text:lg:3xl`, `w:[calc(100%_-_2rem)]`)
   const colonIdx = tok.base.indexOf(':');
   if (colonIdx > 0) {
     const prefix = tok.base.slice(0, colonIdx).replace(/^-/, '');
-    const val = tok.base.slice(colonIdx + 1);
+    const rawVal = tok.base.slice(colonIdx + 1);
+    const val = rawVal.startsWith('[') && rawVal.endsWith(']') ? expandArbitraryCss(rawVal.slice(1, -1)) : rawVal;
     if (Object.hasOwn(UTILITY_PREFIX_HINTS, prefix)) {
       return {
         token: tok.raw,

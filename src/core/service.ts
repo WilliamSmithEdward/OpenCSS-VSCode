@@ -19,7 +19,7 @@ import { dialectForPath, type Comment, type Dialect, type Token } from './lexer'
 import { parse, type ParseError } from './parser';
 import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
 import {
-  STARFALL_DEFAULT_TOKENS, STARFALL_DIRECTIVES, STARFALL_DIRECTIVE_MAP, STARFALL_MODIFIERS,
+  STARFALL_DEFAULT_TOKENS, STARFALL_DIRECTIVES, STARFALL_DIRECTIVE_MAP, STARFALL_LAYERS, STARFALL_MODIFIERS,
   STARFALL_PIPES, STARFALL_PIPE_MAP, STARFALL_STATES, STARFALL_STATE_MAP, STARFALL_UI_MAP,
   STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
 } from './starfall';
@@ -739,6 +739,24 @@ export class Service {
           if (out.length > 0) return out;
         }
       }
+    }
+
+    // 2c-4. StarfallCSS `@layer ` and `@raw(` -> 8-tier cascade layer names
+    if (doc.dialect === 'starfall' && /@layer\s+[a-zA-Z0-9_.-]*$/.test(beforeCursor)) {
+      return STARFALL_LAYERS.map((l) => ({
+        label: l.name,
+        kind: 'keyword' as const,
+        detail: `StarfallCSS cascade tier (${l.tier})`,
+        documentation: l.description,
+      }));
+    }
+    if (doc.dialect === 'starfall' && /@raw\(\s*[a-zA-Z0-9_.-]*$/.test(beforeCursor)) {
+      return STARFALL_LAYERS.map((l) => ({
+        label: l.tier,
+        kind: 'keyword' as const,
+        detail: `@layer ${l.name}`,
+        documentation: l.description,
+      }));
     }
 
     // 2d. StarfallCSS `@apply ` -> canonical utilities & modifiers

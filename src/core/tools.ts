@@ -83,12 +83,66 @@ export function parseStylelintJson(raw: string): ExternalDiagnostic[] {
 }
 
 /**
- * Parses `starfall check` CLI output lines of the form:
- * `[rel/path/file.tsx:42] Unknown token "foo". Did you mean "bar"?`
+ * Parses `starfall check --json` structured output (StarfallCSS v1.1.0+, including v1.2.0
+ * contrast/rollover diagnostics and same-scope property conflicts), with automatic fallback
+ * to legacy plain-text `[rel/path/file.tsx:42] message` lines (StarfallCSS v1.0.x).
  */
 export function parseStarfallCheckOutput(raw: string): ExternalDiagnostic[] {
   const out: ExternalDiagnostic[] = [];
   const MAX_STARFALL_DIAGS = 5000;
+  const trimmed = raw.trim();
+  if (!trimmed) return out;
+
+  // 1. Structured JSON output (`starfall check --json`)
+  const jsonStart = trimmed.indexOf('{');
+  const jsonEnd = trimmed.lastIndexOf('}');
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as { diagnostics?: unknown; conflicts?: unknown };
+        if (Array.isArray(rec.diagnostics) || Array.isArray(rec.conflicts)) {
+          if (Array.isArray(rec.diagnostics)) {
+            for (const d of rec.diagnostics) {
+              if (out.length >= MAX_STARFALL_DIAGS) break;
+              if (!d || typeof d !== 'object') continue;
+              const item = d as Record<string, unknown>;
+              const file = typeof item.file === 'string' ? item.file.trim() : '';
+              if (!file) continue;
+              const line = typeof item.line === 'number' && Number.isFinite(item.line) && item.line >= 1 ? Math.floor(item.line) : 1;
+              const severity = item.level === 'error' ? 'error' : 'warning';
+              const rule = typeof item.code === 'string' && item.code.trim() ? item.code.trim() : 'starfall-check';
+              const message = typeof item.message === 'string' ? item.message.trim() : 'StarfallCSS check issue';
+              out.push({ file, line, column: 1, severity, rule, message });
+            }
+          }
+          if (Array.isArray(rec.conflicts)) {
+            for (const c of rec.conflicts) {
+              if (out.length >= MAX_STARFALL_DIAGS) break;
+              if (!c || typeof c !== 'object') continue;
+              const item = c as Record<string, unknown>;
+              const file = typeof item.file === 'string' ? item.file.trim() : '';
+              if (!file) continue;
+              const line = typeof item.line === 'number' && Number.isFinite(item.line) && item.line >= 1 ? Math.floor(item.line) : 1;
+              const prop = typeof item.property === 'string' ? item.property : 'property';
+              const scope = typeof item.scope === 'string' ? item.scope : 'base';
+              const tokens = Array.isArray(item.tokens) ? item.tokens.filter((t): t is string => typeof t === 'string') : [];
+              const winner = typeof item.winner === 'string' ? item.winner : '';
+              const detail = tokens.length > 0
+                ? `Conflict on ${prop} (${scope}): ${tokens.join(', ')}${winner ? ` (winner: ${winner})` : ''}`
+                : `Conflict on ${prop} (${scope})`;
+              out.push({ file, line, column: 1, severity: 'warning', rule: 'SF_CONFLICT', message: detail });
+            }
+          }
+          return out;
+        }
+      }
+    } catch {
+      // Fall through to legacy line-based parser
+    }
+  }
+
+  // 2. Legacy plain-text fallback (`[rel/path/file.tsx:42] ...`)
   for (const line of raw.split(/\r?\n/)) {
     if (out.length >= MAX_STARFALL_DIAGS) break;
     const m = /^\[([^:\]]+):(\d+)\]\s*(.+)$/.exec(line.trim());

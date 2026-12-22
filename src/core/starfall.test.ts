@@ -213,4 +213,70 @@ describe('StarfallCSS integration', () => {
     expect(formatted).toContain('@template glass-panel extends panel');
     expect(formatted).toContain('$color.primary | alpha(72%)');
   });
+
+  it('supports StarfallCSS v1.1.0-v1.2.1 features: @raw, @starting, @layer sf.*, @slot @name, pressed, arbitrary escape hatches, middle flex, and JSON CLI diagnostics', () => {
+    const v12Src = `@layer sf.reset {
+  [data-sf*="grid"] > * { min-width: 0; }
+}
+@raw(utilities) {
+  .chart-tooltip { padding: $space.2; }
+}
+@template toggle-btn {
+  @slot @label { @apply middle text:sm select:none; }
+  @starting { opacity: 0; }
+  @state pressed { background: $color.brand; }
+}
+`;
+    const doc = openDoc('file:///app/v12.sf.css', v12Src);
+    expect(doc.errors).toEqual([]);
+    const index = new Index();
+    index.set(doc.info);
+    const service = new Service(index);
+
+    // `@slot @label` indexes normalized slot name `label`
+    expect(index.find('sf-slot', 'label')[0]?.context).toBe('toggle-btn');
+
+    // `@state pressed`, `@raw`, and `@starting` hovers
+    const pressedHover = service.hover(doc, v12Src.indexOf('@state pressed') + 8);
+    expect(pressedHover?.markdown).toContain('aria-pressed="true"');
+    const rawHover = service.hover(doc, v12Src.indexOf('@raw') + 2);
+    expect(rawHover?.markdown).toContain('@layer sf.<tier>');
+    const startingHover = service.hover(doc, v12Src.indexOf('@starting') + 3);
+    expect(startingHover?.markdown).toContain('@starting-style');
+
+    // `@layer ` and `@raw(` completions
+    const layerDoc = openDoc('file:///app/l.sf.css', '@layer ');
+    expect(service.complete(layerDoc, layerDoc.src.length).some((c) => c.label === 'sf.reset')).toBe(true);
+    const rawDoc = openDoc('file:///app/r.sf.css', '@raw(');
+    expect(service.complete(rawDoc, rawDoc.src.length).some((c) => c.label === 'utilities')).toBe(true);
+
+    // `pressed:` modifier, `middle` flex centering, and Rung 4 escape hatches (`\_`, `_`, `$token`)
+    const tokens = parseDataSfTokens('toggle-btn @label middle pressed:bg:brand w:[calc(100%_-_2rem)] [font-family:var(--brand\\_display)] [border-color:$color.primary]', 0);
+    const explained = tokens.map((t) => explainDataSfToken(t, index));
+    expect(explained[1].layer).toBe('sf.slots');
+    expect(explained[1].detail).toContain('toggle-btn');
+    expect(explained[2].detail).toContain('display: flex; align-items: center; justify-content: center;');
+    expect(explained[3].layer).toBe('sf.states');
+    expect(explained[4].detail).toContain('calc(100% - 2rem)');
+    expect(explained[5].detail).toContain('font-family:var(--brand_display);');
+    expect(explained[6].detail).toContain('border-color:var(--sf-color-primary);');
+
+    // Structured `starfall check --json` output (v1.1.0+ / v1.2.0 diagnostics + conflicts)
+    const jsonOut = JSON.stringify({
+      ok: false,
+      diagnostics: [
+        { level: 'error', code: 'SF_VARIANT_MASKS_STATE', file: 'src/app.sf.css', line: 18, message: 'Variant masks pressed state.' },
+        { level: 'warning', code: 'SF_TEMPLATE_CONTRAST', file: 'src/app.sf.css', line: 34, message: 'Contrast 3.1:1 < 4.5:1.' },
+      ],
+      conflicts: [
+        { file: 'src/App.tsx', line: 9, property: 'padding', scope: 'base', tokens: ['pad:4', 'pad:6'], winner: 'pad:6' },
+      ],
+    });
+    const parsed = parseStarfallCheckOutput(jsonOut);
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({ file: 'src/app.sf.css', line: 18, severity: 'error', rule: 'SF_VARIANT_MASKS_STATE' });
+    expect(parsed[1]).toMatchObject({ file: 'src/app.sf.css', line: 34, severity: 'warning', rule: 'SF_TEMPLATE_CONTRAST' });
+    expect(parsed[2]).toMatchObject({ file: 'src/App.tsx', line: 9, severity: 'warning', rule: 'SF_CONFLICT' });
+    expect(parsed[2].message).toContain('pad:4, pad:6 (winner: pad:6)');
+  });
 });

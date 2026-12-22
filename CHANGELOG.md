@@ -2,6 +2,10 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## Unreleased
+
+- **StarfallCSS v1.2.1 parity**: Added `@raw(<tier>)` and `@starting` directives, `@layer sf.<tier>` / `@raw(` cascade-tier completions, `@state pressed` and `pressed:` modifier, `@slot @name` attribute-only slot indexing, updated `middle` flex centering, Rung 4 `[prop:val]` / `key:[val]` (`\_` and `$token`) hover expansion, and structured `starfall check --json` diagnostic + conflict parsing (covering v1.1.0-v1.2.1 diagnostics with automatic v1.0.x text fallback).
+
 ## 1.1.0
 
 - **Full StarfallCSS integration (`.sf.css` / `.sf`)**: First-class dialect support with `//` comments, dotted `$color.primary` / `$radius.2xl` tokens, `@template` inheritance (`extends`), `@block` (with parent block completion on `extends`), `@parent`, `@slot`, compound and grouped `@variant`, `@default`, `@state` (all 23 states with compiled CSS selectors), bare and initialized `@vars`, `@macro`, `@theme`, `@apply`, all 28 `|` pipe filters, live `$color.*` swatches, token-verified formatting, and 3 StarfallCSS snippets.

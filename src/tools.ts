@@ -141,11 +141,11 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
         const custom = vscode.workspace.getConfiguration('opencss', f.uri).get<string>('starfall.command', '').trim();
         const parts = custom ? splitCommandArgs(custom) : [resolveBin(cwd, 'starfall')];
         const [bin, ...baseArgs] = parts;
-        const args = [...baseArgs, 'check'];
+        const args = [...baseArgs, 'check', '--json'];
         log.info(`Running Starfall check: ${bin} ${args.join(' ')}`);
         const { stdout, stderr } = await execStdin(bin, args, cwd, activeChildren);
         if (disposed) return;
-        const items = parseStarfallCheckOutput(`${stdout}\n${stderr}`);
+        const items = parseStarfallCheckOutput(stdout.trim() ? stdout : stderr);
         const byFile = new Map<string, vscode.Diagnostic[]>();
         for (const item of items) {
           const absFile = resolvePath(cwd, item.file);
@@ -155,7 +155,7 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
           const d = new vscode.Diagnostic(
             new vscode.Range(line, 0, line, 200),
             item.message,
-            vscode.DiagnosticSeverity.Warning,
+            item.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
           );
           d.source = 'StarfallCSS';
           d.code = item.rule;
