@@ -2,7 +2,7 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
-## Unreleased
+## 1.1.1
 
 - **StarfallCSS v1.2.1 parity**: Added `@raw(<tier>)` and `@starting` directives, `@layer sf.<tier>` / `@raw(` cascade-tier completions, `@state pressed` and `pressed:` modifier, `@slot @name` attribute-only slot indexing, updated `middle` flex centering, Rung 4 `[prop:val]` / `key:[val]` (`\_` and `$token`) hover expansion, and structured `starfall check --json` diagnostic + conflict parsing (covering v1.1.0-v1.2.1 diagnostics with automatic v1.0.x text fallback).
 
