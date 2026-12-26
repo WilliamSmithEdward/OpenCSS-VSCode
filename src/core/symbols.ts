@@ -24,6 +24,7 @@ export type CssSymbolKind =
   | 'scss-placeholder'
   | 'less-var'
   | 'sf-template'
+  | 'sf-interface'
   | 'sf-macro'
   | 'sf-slot'
   | 'sf-variant'
@@ -373,12 +374,37 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
       return;
     }
 
-    if (ast.dialect === 'starfall' && name === 'template') {
-      const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)(?:\s*(\([^)]*\)))?(?:\s+extends\s+([a-zA-Z0-9_,\s-]+))?/.exec(prelude);
+    if (ast.dialect === 'starfall' && name === 'interface') {
+      const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)(?:\s+extends\s+([a-zA-Z0-9_,\s-]+))?/.exec(prelude);
+      if (m) {
+        const ifaceName = m[1];
+        const idx = src.indexOf(ifaceName, at.preludeSpan.start);
+        symbols.push({
+          kind: 'sf-interface',
+          name: ifaceName,
+          uri,
+          span: { start: at.start, end: at.end },
+          nameSpan: idx >= 0 ? { start: idx, end: idx + ifaceName.length } : at.preludeSpan,
+          syntax: m[2]?.trim(),
+        });
+        if (at.body) {
+          visitStatements(at.body, selectorChain, [...atContext, `@interface ${ifaceName}`], depth + 1);
+        }
+        return;
+      }
+    }
+
+    if (ast.dialect === 'starfall' && (name === 'template' || name === 'blueprint' || (name === 'abstract' && /^(?:template|blueprint)\s+/.test(prelude)))) {
+      const isAbstract = name === 'abstract' || /^abstract\s+/.test(prelude);
+      const rest = name === 'abstract'
+        ? prelude.replace(/^(?:template|blueprint)\s+/, '')
+        : prelude.replace(/^abstract\s+/, '');
+      const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)(?:\s*(\([^)]*\)))?(?:\s+extends\s+([a-zA-Z0-9_,\s-]+?))?(?:\s+implements\s+([a-zA-Z0-9_,\s-]+))?\s*$/.exec(rest);
       if (m) {
         const tplName = m[1];
         const idx = src.indexOf(tplName, at.preludeSpan.start);
         const extendsList = m[3]?.trim();
+        const implList = m[4]?.trim();
         symbols.push({
           kind: 'sf-template',
           name: tplName,
@@ -387,6 +413,7 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
           nameSpan: idx >= 0 ? { start: idx, end: idx + tplName.length } : at.preludeSpan,
           params: m[2],
           syntax: extendsList, // stores `extends` parent list for inheritance lookup
+          value: implList ? `${isAbstract ? 'abstract; ' : ''}implements ${implList}` : isAbstract ? 'abstract' : undefined,
         });
         if (at.body) {
           visitStatements(at.body, selectorChain, [...atContext, `@template ${tplName}`], depth + 1);
@@ -396,8 +423,10 @@ export function extractSymbols(uri: string, ast: Stylesheet, src: string): FileI
     }
 
     if (ast.dialect === 'starfall' && (name === 'slot' || name === 'variant' || name === 'block')) {
-      const ownerTpl = [...atContext].reverse().find((c) => c.startsWith('@template '))?.slice('@template '.length);
-      const cleanName = prelude.trim();
+      const ownerTpl = [...atContext].reverse().find((c) => c.startsWith('@template ') || c.startsWith('@interface '))?.replace(/^@(?:template|interface)\s+/, '');
+      const cleanName = name === 'slot'
+        ? prelude.trim().replace(/^required\s+/i, '').replace(/\s+required$/i, '').trim()
+        : prelude.trim();
       if (cleanName) {
         const kind: CssSymbolKind = name === 'slot' ? 'sf-slot' : name === 'variant' ? 'sf-variant' : 'sf-block';
         const names = name === 'variant' && cleanName.includes('+')

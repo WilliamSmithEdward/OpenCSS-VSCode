@@ -17,7 +17,7 @@ export interface MarkupContext {
 
 const CLASS_ATTR_RE = /\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
 const DATA_SF_ATTR_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
-const SF_CALL_RE = /\bsf(?:\.create)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
+const SF_CALL_RE = /\bsf(?:Slot|\.create)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]*)/g;
 
 export function markupContextAt(src: string, offset: number): MarkupContext | undefined {

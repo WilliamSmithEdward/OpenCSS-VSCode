@@ -192,7 +192,7 @@ export function checkDoc(
         continue;
       }
 
-      if (!isCustom && !isPreprocVar && !hasInterp && !isVendor && !isLegacyHack && !(parentAt && DESCRIPTOR_ONLY_AT_RULES.has(parentAt))) {
+      if (!isCustom && !isPreprocVar && !hasInterp && !isVendor && !isLegacyHack && !(parentAt && (DESCRIPTOR_ONLY_AT_RULES.has(parentAt) || (ast.dialect === 'starfall' && parentAt === 'theme')))) {
         if (!KNOWN_PROPERTIES.has(prop)) {
           const suggestion = closestProperty(prop);
           const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';

@@ -2,6 +2,10 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.1.2
+
+- **StarfallCSS v1.7.0 parity**: Added `@interface` contracts (`implements`, `@require`, hover, completion, Go to Definition), `@abstract template` blueprints, `@contrast-bg`, `@contains`, `@slot required`, `@for`/`@each` loops, `@rtl`/`@ltr`, `@forced-colors`, `@contrast-more`/`@contrast-less`, `@cq(...)`, `@lang(...)`, `@theme bridge`/`all`/`density:compact` (plus nested `@theme` groups without false warnings), semantic `$z.*` and `$sys.*` tokens, logical/anchor/scroll-timeline/`allow-discrete`/`interpolate-size` utilities, `@<name>/sm:` named container and `rtl:`/`ltr:`/`@forced-colors:`/`@lang(...):` modifiers, `sfSlot(...)` markup adjacency, and 1-based `column` parsing in `starfall check --json`.
+
 ## 1.1.1
 
 - **StarfallCSS v1.2.1 parity**: Added `@raw(<tier>)` and `@starting` directives, `@layer sf.<tier>` / `@raw(` cascade-tier completions, `@state pressed` and `pressed:` modifier, `@slot @name` attribute-only slot indexing, updated `middle` flex centering, Rung 4 `[prop:val]` / `key:[val]` (`\_` and `$token`) hover expansion, and structured `starfall check --json` diagnostic + conflict parsing (covering v1.1.0-v1.2.1 diagnostics with automatic v1.0.x text fallback).

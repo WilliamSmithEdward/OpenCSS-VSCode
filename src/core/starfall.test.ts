@@ -279,4 +279,84 @@ describe('StarfallCSS integration', () => {
     expect(parsed[2]).toMatchObject({ file: 'src/App.tsx', line: 9, severity: 'warning', rule: 'SF_CONFLICT' });
     expect(parsed[2].message).toContain('pad:4, pad:6 (winner: pad:6)');
   });
+
+  it('supports StarfallCSS v1.5.0-v1.7.0: @interface, @abstract template, implements, @contains, @slot required, logical/anchor/scroll utilities, @rtl/@forced-colors/@cq/@lang, and sfSlot()', () => {
+    const v17Src = `@theme bridge {
+  color { primary: #10b981; }
+}
+@interface focus-panel {
+  @block surface;
+  @slot required header;
+  @require focus-visible;
+}
+@abstract template base-pane implements focus-panel {
+  @contrast-bg $color.surface;
+  @contains required item-row;
+  @abstract @block surface;
+  @slot required header { @apply ps:4 pe:4 border-s; }
+  @rtl { padding-inline-start: $space.6; }
+  @forced-colors { border-color: $sys.button-border; }
+  @cq(sidebar < 420px) { @apply col; }
+  @lang(ur) { line-height: 1.8; }
+}
+@template inspector-pane extends base-pane implements focus-panel {
+  @block surface { background: $color.surface; }
+}
+`;
+    const doc = openDoc('file:///app/v17.sf.css', v17Src);
+    expect(doc.errors).toEqual([]);
+    const index = new Index();
+    index.set(doc.info);
+    const service = new Service(index);
+
+    // Zero false warnings on nested @theme group, @interface, @abstract, @require, @contrast-bg, @contains, @rtl, @forced-colors, @cq, @lang
+    const problems = checkDoc(doc.ast, doc.src, doc.comments, index);
+    expect(problems.filter((p) => p.code === 'unknown-property')).toEqual([]);
+
+    // Indexed symbols: @interface, @abstract template, concrete template, required @slot
+    expect(index.find('sf-interface', 'focus-panel')).toHaveLength(1);
+    expect(index.find('sf-template', 'base-pane')[0]?.value).toBe('abstract; implements focus-panel');
+    expect(index.find('sf-template', 'inspector-pane')[0]?.syntax).toBe('base-pane');
+    expect(index.find('sf-slot', 'header').length).toBeGreaterThanOrEqual(2);
+
+    // Go to Definition & hover from `implements focus-panel`
+    const implOff = v17Src.indexOf('implements focus-panel') + 'implements '.length + 2;
+    const ifaceDefs = service.definition(doc, implOff);
+    expect(ifaceDefs).toHaveLength(1);
+    expect(ifaceDefs[0].span.start).toBe(v17Src.indexOf('@interface focus-panel') + '@interface '.length);
+    const ifaceHover = service.hover(doc, implOff);
+    expect(ifaceHover?.markdown).toContain('@interface focus-panel');
+    expect(ifaceHover?.markdown).toContain('compile-time template contract');
+
+    // Completions for `implements `, `@theme `, and `@contains required `
+    const implDoc = openDoc('file:///app/i.sf.css', '@template box implements ');
+    expect(service.complete(implDoc, implDoc.src.length).some((c) => c.label === 'focus-panel')).toBe(true);
+    const themeDoc = openDoc('file:///app/t.sf.css', '@theme ');
+    expect(service.complete(themeDoc, themeDoc.src.length).some((c) => c.label === 'bridge')).toBe(true);
+    const containsDoc = openDoc('file:///app/c.sf.css', '@template list { @contains required }');
+    expect(service.complete(containsDoc, containsDoc.src.indexOf('required ') + 9).some((c) => c.label === 'inspector-pane')).toBe(true);
+
+    // `sfSlot('@header | ps:4')` markup context detection
+    const tsx = `const slot = sfSlot('@header | rtl:ps:4 @forced-colors:border @sidebar/sm:col z:modal anchor-name:menu scroll-timeline:page/y allow-discrete');`;
+    const slotCtx = markupContextAt(tsx, tsx.indexOf('@header') + 2);
+    expect(slotCtx?.kind).toBe('starfall');
+    expect(slotCtx?.token).toBe('@header');
+
+    const tokens = parseDataSfTokens(slotCtx!.attrValue!, 0);
+    const explained = tokens.map((t) => explainDataSfToken(t, index));
+    expect(explained[0]).toMatchObject({ layer: 'sf.slots' });
+    expect(explained[1]).toMatchObject({ layer: 'sf.states' }); // rtl:ps:4
+    expect(explained[2]).toMatchObject({ layer: 'sf.states' }); // @forced-colors:border
+    expect(explained[3]).toMatchObject({ layer: 'sf.states' }); // @sidebar/sm:col
+    expect(explained[4].detail).toContain('--sf-z-modal');
+    expect(explained[5].detail).toContain('anchor-name: --menu;');
+    expect(explained[6].detail).toContain('scroll-timeline: --page y;');
+    expect(explained[7].detail).toContain('transition-behavior: allow-discrete;');
+
+    // Structured CLI output preserves 1-based column metadata
+    const colOut = JSON.stringify({
+      diagnostics: [{ level: 'warning', code: 'SF_NO_RAW_Z_INDEX', file: 'src/app.sf.css', line: 12, column: 5, message: 'Use $z.* token.' }],
+    });
+    expect(parseStarfallCheckOutput(colOut)[0]).toMatchObject({ file: 'src/app.sf.css', line: 12, column: 5, rule: 'SF_NO_RAW_Z_INDEX' });
+  });
 });

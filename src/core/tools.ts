@@ -110,10 +110,11 @@ export function parseStarfallCheckOutput(raw: string): ExternalDiagnostic[] {
               const file = typeof item.file === 'string' ? item.file.trim() : '';
               if (!file) continue;
               const line = typeof item.line === 'number' && Number.isFinite(item.line) && item.line >= 1 ? Math.floor(item.line) : 1;
+              const column = typeof item.column === 'number' && Number.isFinite(item.column) && item.column >= 1 ? Math.floor(item.column) : 1;
               const severity = item.level === 'error' ? 'error' : 'warning';
               const rule = typeof item.code === 'string' && item.code.trim() ? item.code.trim() : 'starfall-check';
               const message = typeof item.message === 'string' ? item.message.trim() : 'StarfallCSS check issue';
-              out.push({ file, line, column: 1, severity, rule, message });
+              out.push({ file, line, column, severity, rule, message });
             }
           }
           if (Array.isArray(rec.conflicts)) {
