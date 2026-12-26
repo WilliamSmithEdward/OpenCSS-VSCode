@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { parseColor } from './color';
 import { formatCss } from './format';
 import { lex } from './lexer';
@@ -11,13 +10,19 @@ import { computeSelectorSpecificity } from './specificity';
 import { parseStylelintJson, splitCommandArgs } from './tools';
 
 const RUNS = Number(process.env.OPENCSS_PROPERTY_RUNS) || 200;
+const loadFc = () => import('fast-check');
+let fc: Awaited<ReturnType<typeof loadFc>>;
 
 describe('property-based parser & formatter invariants', () => {
+  beforeAll(async () => {
+    fc = await loadFc();
+  });
+
   it('lexer and parser never throw and keep all offsets in bounds across dialects', () => {
     fc.assert(
       fc.property(
         fc.string({ maxLength: 300 }),
-        fc.constantFrom('css', 'scss', 'less', 'postcss') as fc.Arbitrary<'css' | 'scss' | 'less' | 'postcss'>,
+        fc.constantFrom('css' as const, 'scss' as const, 'less' as const, 'postcss' as const),
         (input, dialect) => {
           const l = lex(input, dialect);
           expect(l.tokens[l.tokens.length - 1].kind).toBe('eof');
