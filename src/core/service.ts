@@ -240,8 +240,16 @@ export class Service {
         }
         return { kind: 'scss-mixin', name: tok.text, span: { start: tok.start, end: tok.end } };
       }
-      if (doc.dialect === 'starfall' && (leaf.name === 'template' || leaf.name === 'use') && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end && tok.text !== 'extends') {
-        return { kind: 'sf-template', name: tok.text, span: { start: tok.start, end: tok.end } };
+      if (doc.dialect === 'starfall' && leaf.name === 'interface' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end && tok.text !== 'extends') {
+        return { kind: 'sf-interface', name: tok.text, span: { start: tok.start, end: tok.end } };
+      }
+      if (doc.dialect === 'starfall' && (leaf.name === 'template' || leaf.name === 'blueprint' || leaf.name === 'abstract' || leaf.name === 'use' || leaf.name === 'contains') && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
+        if (tok.text !== 'extends' && tok.text !== 'implements' && tok.text !== 'abstract' && tok.text !== 'template' && tok.text !== 'blueprint' && tok.text !== 'required') {
+          if (this.index.find('sf-interface', tok.text).length > 0) {
+            return { kind: 'sf-interface', name: tok.text, span: { start: tok.start, end: tok.end } };
+          }
+          return { kind: 'sf-template', name: tok.text, span: { start: tok.start, end: tok.end } };
+        }
       }
       if (doc.dialect === 'starfall' && leaf.name === 'macro' && tok.kind === 'ident' && offset >= leaf.preludeSpan.start && offset <= leaf.preludeSpan.end) {
         return { kind: 'sf-macro', name: tok.text, span: { start: tok.start, end: tok.end } };
@@ -417,14 +425,27 @@ export class Service {
               };
             }
           }
-          if ((leaf.name === 'template' || leaf.name === 'use') && tok.text !== 'extends') {
+          if ((leaf.name === 'interface' || leaf.name === 'template' || leaf.name === 'blueprint' || leaf.name === 'abstract' || leaf.name === 'use' || leaf.name === 'contains') && tok.text !== 'extends' && tok.text !== 'implements' && tok.text !== 'abstract' && tok.text !== 'template' && tok.text !== 'blueprint' && tok.text !== 'required') {
+            const wsIface = this.index.find('sf-interface', tok.text)[0];
+            if (wsIface) {
+              const ext = wsIface.syntax ? ` extends ${wsIface.syntax}` : '';
+              const slots = this.index.allOfKind('sf-slot').filter((s) => s.context === tok.text).map((s) => `@${s.name}`);
+              const blocks = this.index.allOfKind('sf-block').filter((b) => b.context === tok.text).map((b) => b.name);
+              const parts = [`\`\`\`css\n@interface ${wsIface.name}${ext}\n\`\`\``, 'StarfallCSS compile-time template contract.'];
+              if (blocks.length > 0) parts.push(`**Blocks:** ${blocks.slice(0, 10).map((b) => `\`${b}\``).join(', ')}`);
+              if (slots.length > 0) parts.push(`**Slots:** ${slots.slice(0, 10).map((s) => `\`${s}\``).join(', ')}`);
+              return { markdown: parts.join('\n\n'), span: { start: tok.start, end: tok.end } };
+            }
             const wsTpl = this.index.find('sf-template', tok.text)[0];
             const uiTpl = STARFALL_UI_MAP.get(tok.text);
             if (wsTpl) {
               const ext = wsTpl.syntax ? ` extends ${wsTpl.syntax}` : '';
+              const isAbs = wsTpl.value?.startsWith('abstract') ? '@abstract ' : '';
+              const implMatch = /implements\s+(.+)$/.exec(wsTpl.value ?? '');
+              const impl = implMatch ? ` implements ${implMatch[1]}` : '';
               const variants = this.index.allOfKind('sf-variant').filter((v) => v.context === tok.text || v.context?.startsWith(`${tok.text} (`)).map((v) => v.name);
               const slots = this.index.allOfKind('sf-slot').filter((s) => s.context === tok.text).map((s) => `@${s.name}`);
-              const parts = [`\`\`\`css\n@template ${wsTpl.name}${wsTpl.params ?? ''}${ext}\n\`\`\``];
+              const parts = [`\`\`\`css\n${isAbs}@template ${wsTpl.name}${wsTpl.params ?? ''}${ext}${impl}\n\`\`\``];
               if (variants.length > 0) parts.push(`**Variants:** ${variants.slice(0, 10).map((v) => `\`${v}\``).join(', ')}`);
               if (slots.length > 0) parts.push(`**Slots:** ${slots.slice(0, 10).map((s) => `\`${s}\``).join(', ')}`);
               return { markdown: parts.join('\n\n'), span: { start: tok.start, end: tok.end } };
@@ -641,8 +662,34 @@ export class Service {
       return out;
     }
 
-    // 2b. StarfallCSS `extends ` / `@use ` -> workspace + starfall:ui templates
-    if (doc.dialect === 'starfall' && (/\bextends\s+[a-zA-Z0-9_,\s-]*$/.test(beforeCursor) || /@use\s+[a-zA-Z0-9_-]*$/.test(beforeCursor))) {
+    // 2a-2. StarfallCSS `implements ` or `@interface ... extends ` -> workspace `@interface` contracts
+    if (doc.dialect === 'starfall' && (/\bimplements\s+[a-zA-Z0-9_,\s-]*$/.test(beforeCursor) || (/@interface\b/.test(beforeCursor) && /\bextends\s+[a-zA-Z0-9_,\s-]*$/.test(beforeCursor)))) {
+      const out: CompletionEntry[] = [];
+      for (const name of this.index.namesOf('sf-interface')) {
+        const def = this.index.find('sf-interface', name)[0];
+        out.push({
+          label: name,
+          kind: 'class',
+          detail: def?.syntax ? `@interface extends ${def.syntax}` : '@interface contract',
+        });
+        if (out.length >= 200) break;
+      }
+      return out;
+    }
+
+    // 2a-3. StarfallCSS `@theme ` -> theme modes & density scopes
+    if (doc.dialect === 'starfall' && /@theme\s+[a-zA-Z0-9_:-]*$/.test(beforeCursor)) {
+      return [
+        { label: 'dark', kind: 'keyword', detail: 'Dark-mode theme overrides' },
+        { label: 'light', kind: 'keyword', detail: 'Light-mode theme overrides' },
+        { label: 'bridge', kind: 'keyword', detail: 'Single-source runtime token bridge (light + dark)' },
+        { label: 'all', kind: 'keyword', detail: 'Apply tokens across all theme modes' },
+        { label: 'density:compact', kind: 'keyword', detail: 'Density-scoped overrides ([data-density="compact"])' },
+      ];
+    }
+
+    // 2b. StarfallCSS `extends ` / `@use ` / `@contains ` -> workspace + starfall:ui templates
+    if (doc.dialect === 'starfall' && (/\bextends\s+[a-zA-Z0-9_,\s-]*$/.test(beforeCursor) || /@(?:use|contains)\s+(?:required\s+)?[a-zA-Z0-9_@,\s-]*$/.test(beforeCursor))) {
       const out: CompletionEntry[] = [];
       const seen = new Set<string>();
       for (const name of this.index.namesOf('sf-template')) {
