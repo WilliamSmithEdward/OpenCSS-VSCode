@@ -2,6 +2,11 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.1.3
+
+- **StarfallCSS v1.8.3 parity**: Added `@contrast-ignore` and `@contrast-role non-text` directives, generalized `@interface @require` hover docs, `$color.focus` default theme token, `--sf-btn-radius` on `ui-btn`, `data-sf-slot` attribute and generic `sf.template<...>()`, `sfTemplate()`, `sf.slot()` markup adjacency, plus regression coverage for nested `@slot` inside `@cq(...)` and `@md`.
+- Upgraded dev/test toolchain to `@vscode/test-electron` 4.0.0 and ESM-only `fast-check` 5.0.1.
+
 ## 1.1.2
 
 - **StarfallCSS v1.7.0 parity**: Added `@interface` contracts (`implements`, `@require`, hover, completion, Go to Definition), `@abstract template` blueprints, `@contrast-bg`, `@contains`, `@slot required`, `@for`/`@each` loops, `@rtl`/`@ltr`, `@forced-colors`, `@contrast-more`/`@contrast-less`, `@cq(...)`, `@lang(...)`, `@theme bridge`/`all`/`density:compact` (plus nested `@theme` groups without false warnings), semantic `$z.*` and `$sys.*` tokens, logical/anchor/scroll-timeline/`allow-discrete`/`interpolate-size` utilities, `@<name>/sm:` named container and `rtl:`/`ltr:`/`@forced-colors:`/`@lang(...):` modifiers, `sfSlot(...)` markup adjacency, and 1-based `column` parsing in `starfall check --json`.

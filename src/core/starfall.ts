@@ -88,8 +88,10 @@ export const STARFALL_DIRECTIVES: readonly StarfallDirectiveInfo[] = [
   { name: 'template', syntax: '@template name(params) extends parent implements iface { ... }', description: 'Declares a reusable Twig-style StarfallCSS component template emitted into `@layer sf.templates`.' },
   { name: 'abstract', syntax: '@abstract template name { @abstract @block surface; }', description: 'Declares a zero-emission abstract base template or required `@abstract` block/slot/variant/state hook validated on concrete subclasses.' },
   { name: 'interface', syntax: '@interface name [extends parent] { @slot header; @require focus-visible; }', description: 'Declares a zero-emission compile-time contract validated on templates using `implements name`.' },
-  { name: 'require', syntax: '@require focus-visible; | @require min-width: 0 on @slot;', description: 'Declares a structural accessibility or layout requirement inside `@interface`.' },
+  { name: 'require', syntax: '@require focus-visible; | @require min-height: 0 on @slot; | @require <prop>[: <val>];', description: 'Declares a structural accessibility, layout, or property requirement inside `@interface` on `@slot`s or template roots.' },
   { name: 'contrast-bg', syntax: '@contrast-bg $color.surface;', description: 'Annotates an explicit surface background expression for static WCAG 2.1 AA contrast checks.' },
+  { name: 'contrast-ignore', syntax: '@contrast-ignore;', description: 'Exempts the enclosing template, variant, state, or slot block from `SF_TEMPLATE_CONTRAST` checks.' },
+  { name: 'contrast-role', syntax: '@contrast-role non-text;', description: 'Marks a decorative/non-text block as exempt from text WCAG contrast auditing.' },
   { name: 'contains', syntax: '@contains [required] child-template, @slot;', description: 'Declares companion child templates or required structural slots for a container `@template`.' },
   { name: 'block', syntax: '@block name { ... }', description: 'Declares a named overridable section inside a `@template` or `@slot`.' },
   { name: 'parent', syntax: '@parent;', description: 'Inherits the parent template\'s declarations for the current `@block` before appending overrides.' },
@@ -203,7 +205,7 @@ export const STARFALL_PIPE_MAP: ReadonlyMap<string, StarfallPipeInfo> = new Map(
 );
 
 export const STARFALL_UI_TEMPLATES: readonly StarfallUiTemplateInfo[] = [
-  { name: 'ui-btn', variants: ['primary', 'accent', 'ghost', 'outline', 'danger', 'xs', 'sm', 'lg', 'icon'], slots: [], blocks: ['layout', 'surface'], description: 'Accessible button primitive with hover, active, disabled, and `aria-busy="true"` states.' },
+  { name: 'ui-btn', variants: ['primary', 'accent', 'ghost', 'outline', 'danger', 'xs', 'sm', 'lg', 'icon'], slots: [], blocks: ['layout', 'surface'], description: 'Accessible button primitive with hover, active, disabled, `aria-busy="true"` states, and `--sf-btn-radius` hook.' },
   { name: 'ui-card', params: '(pad, radius)', variants: ['glass', 'interactive'], slots: ['header', 'footer'], blocks: ['layout', 'surface', 'motion'], description: 'Surface card with `layout`, `surface`, and `motion` blocks plus `@header`/`@footer` slots.' },
   { name: 'ui-spotlight', extends: 'ui-card', variants: ['glass', 'interactive'], slots: ['header', 'footer'], blocks: ['layout', 'surface', 'motion'], vars: ['$mx', '$my'], description: 'Cursor-tracking OKLab beam card using `@vars { $mx; $my; }` + `sf.pointer(el)`.' },
   { name: 'ui-badge', variants: ['primary', 'accent', 'success', 'warning', 'danger'], slots: [], description: 'Compact pill status chip (`nowrap-text shrink:0`).' },
@@ -234,6 +236,7 @@ export const STARFALL_UI_MAP: ReadonlyMap<string, StarfallUiTemplateInfo> = new 
 
 export const STARFALL_DEFAULT_TOKENS: readonly { name: string; description: string }[] = [
   { name: '$color.primary', description: 'Foreground accent color tuned for >= 4.5:1 contrast on dark/light cards.' },
+  { name: '$color.focus', description: 'Focus ring outline color (`ui-focus` / `includeFocusReset`, falls back to `$color.primary`).' },
   { name: '$color.accent', description: 'Secondary accent color.' },
   { name: '$color.brand', description: 'Solid CTA fill color paired with `$color.on-brand` for WCAG AA contrast.' },
   { name: '$color.on-brand', description: 'Accessible ink color on `$color.brand` fills.' },
