@@ -359,4 +359,60 @@ describe('StarfallCSS integration', () => {
     });
     expect(parseStarfallCheckOutput(colOut)[0]).toMatchObject({ file: 'src/app.sf.css', line: 12, column: 5, rule: 'SF_NO_RAW_Z_INDEX' });
   });
+
+  it('supports StarfallCSS v1.8.1-v1.8.3: @contrast-ignore, @contrast-role, $color.focus, nested @slot in @cq/@md, data-sf-slot, and generic sf.template/sfTemplate/sf.slot calls', () => {
+    const v18Src = `@interface scroll-pane {
+  @require min-height: 0 on @slot;
+}
+@template deck implements scroll-pane {
+  @block surface {
+    @contrast-ignore;
+    @contrast-role non-text;
+    outline-color: $color.focus;
+  }
+  @cq(deck >= 480px) {
+    @slot header { @apply hstack between; }
+  }
+  @md {
+    @slot footer { @apply pad:4; }
+  }
+}
+`;
+    const doc = openDoc('file:///app/v18.sf.css', v18Src);
+    expect(doc.errors).toEqual([]);
+    const index = new Index();
+    index.set(doc.info);
+    const service = new Service(index);
+
+    // Zero false warnings on @contrast-ignore / @contrast-role / generalized @require / nested @slot
+    const problems = checkDoc(doc.ast, doc.src, doc.comments, index);
+    expect(problems.filter((p) => p.code === 'unknown-property')).toEqual([]);
+
+    // Nested @slot inside @cq(...) and @md indexed under owning @template
+    expect(index.find('sf-slot', 'header')[0]?.context).toBe('deck');
+    expect(index.find('sf-slot', 'footer')[0]?.context).toBe('deck');
+
+    // Hovers on @contrast-ignore and @contrast-role
+    expect(service.hover(doc, v18Src.indexOf('@contrast-ignore') + 3)?.markdown).toContain('SF_TEMPLATE_CONTRAST');
+    expect(service.hover(doc, v18Src.indexOf('@contrast-role') + 3)?.markdown).toContain('non-text');
+
+    // Completion for `$color.focus`
+    const tokDoc = openDoc('file:///app/tok.sf.css', '@template x { outline-color: $color. }');
+    expect(service.complete(tokDoc, tokDoc.src.indexOf('$color.') + 7).some((c) => c.label === '$color.focus')).toBe(true);
+
+    // `data-sf-slot` attribute and generic `sf.template<...>()`, `sfTemplate()`, `sf.slot()` calls
+    const html = `<header data-sf-slot="@header | pad:4">Title</header>`;
+    const slotAttrCtx = markupContextAt(html, html.indexOf('@header') + 2);
+    expect(slotAttrCtx?.kind).toBe('starfall');
+    expect(slotAttrCtx?.token).toBe('@header');
+
+    const tsx1 = `const a = sf.template<'deck'>('deck | pad:6');`;
+    expect(markupContextAt(tsx1, tsx1.indexOf("('deck") + 3)?.token).toBe('deck');
+
+    const tsx2 = `const b = sfTemplate('ui-btn primary');`;
+    expect(markupContextAt(tsx2, tsx2.indexOf('ui-btn') + 2)?.token).toBe('ui-btn');
+
+    const tsx3 = `const c = sf.slot<'deck'>('@footer | pad:2');`;
+    expect(markupContextAt(tsx3, tsx3.indexOf('@footer') + 2)?.token).toBe('@footer');
+  });
 });

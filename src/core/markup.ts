@@ -16,8 +16,8 @@ export interface MarkupContext {
 }
 
 const CLASS_ATTR_RE = /\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
-const DATA_SF_ATTR_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
-const SF_CALL_RE = /\bsf(?:Slot|\.create)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
+const DATA_SF_ATTR_RE = /\bdata-sf(?:-slot)?\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
+const SF_CALL_RE = /\bsf(?:Template|Slot|\.(?:create|template|slot))?(?:<[^<>()]{1,120}>)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]*)/g;
 
 export function markupContextAt(src: string, offset: number): MarkupContext | undefined {
@@ -48,7 +48,9 @@ export function markupContextAt(src: string, offset: number): MarkupContext | un
     let sm: RegExpExecArray | null;
     while ((sm = re.exec(win)) !== null) {
       const content = sm[1] ?? sm[2] ?? sm[3] ?? sm[4] ?? sm[5] ?? '';
-      const quoteIdx = Math.max(sm[0].indexOf('"'), sm[0].indexOf("'"), sm[0].indexOf('`'));
+      const searchFrom = re === SF_CALL_RE ? sm[0].indexOf('(') : sm[0].indexOf('=');
+      const from = searchFrom >= 0 ? searchFrom : 0;
+      const quoteIdx = Math.max(sm[0].indexOf('"', from), sm[0].indexOf("'", from), sm[0].indexOf('`', from));
       const contentRelStart = quoteIdx >= 0 ? quoteIdx + 1 : sm[0].indexOf(content);
       const absContentStart = winStart + sm.index + contentRelStart;
       const absContentEnd = absContentStart + content.length;
