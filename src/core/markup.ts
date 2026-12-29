@@ -16,6 +16,7 @@ export interface MarkupContext {
 }
 
 const CLASS_ATTR_RE = /\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
+const CLASS_KEYED_RE = /(?:['"](?:class|className|[a-zA-Z0-9_]+ClassName|[a-zA-Z0-9_]+_class_name)['"]|\b(?:class|className|[a-zA-Z0-9_]+ClassName|[a-zA-Z0-9_]+_class_name))\s*(?::|=>)\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const DATA_SF_ATTR_RE = /\bdata-sf(?:-slot)?\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
 const SF_KEYED_RE = /['"]data-sf(?:-slot)?['"]\s*(?::|=>)\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const SF_CALL_RE = /\bsf(?:Template|Slot|\.(?:create|template|slot))?(?:<[^<>()]{1,120}>)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
@@ -80,29 +81,37 @@ export function markupContextAt(src: string, offset: number): MarkupContext | un
     }
   }
 
-  // 2. Check if cursor is inside a class="..." or className="..." attribute
-  CLASS_ATTR_RE.lastIndex = 0;
-  let cm: RegExpExecArray | null;
-  while ((cm = CLASS_ATTR_RE.exec(win)) !== null) {
-    const content = cm[1] ?? cm[2] ?? cm[3] ?? cm[4] ?? cm[5] ?? '';
-    const contentRelStart = cm[0].indexOf(content);
-    const absContentStart = winStart + cm.index + contentRelStart;
-    const absContentEnd = absContentStart + content.length;
-    if (offset < absContentStart || offset > absContentEnd) continue;
+  // 2. Check if cursor is inside a class="..." / className="..." attribute or JS/TS/Twig/PHP keyed class property
+  for (const re of [CLASS_ATTR_RE, CLASS_KEYED_RE]) {
+    re.lastIndex = 0;
+    let cm: RegExpExecArray | null;
+    while ((cm = re.exec(win)) !== null) {
+      const content = cm[1] ?? cm[2] ?? cm[3] ?? cm[4] ?? cm[5] ?? '';
+      let contentRelStart: number;
+      if (re === CLASS_KEYED_RE) {
+        const sep = /(?::|=>)\s*["'`]/.exec(cm[0]);
+        contentRelStart = sep ? sep.index + sep[0].length : cm[0].indexOf(content);
+      } else {
+        contentRelStart = cm[0].indexOf(content);
+      }
+      const absContentStart = winStart + cm.index + contentRelStart;
+      const absContentEnd = absContentStart + content.length;
+      if (offset < absContentStart || offset > absContentEnd) continue;
 
-    // Find the class token at offset within the space-separated class list
-    const rel = offset - absContentStart;
-    let tokStart = rel;
-    while (tokStart > 0 && !/\s/.test(content[tokStart - 1])) tokStart--;
-    let tokEnd = rel;
-    while (tokEnd < content.length && !/\s/.test(content[tokEnd])) tokEnd++;
-    const token = content.slice(tokStart, tokEnd);
-    return {
-      kind: 'class',
-      token,
-      start: absContentStart + tokStart,
-      end: absContentStart + tokEnd,
-    };
+      // Find the class token at offset within the space-separated class list
+      const rel = offset - absContentStart;
+      let tokStart = rel;
+      while (tokStart > 0 && !/\s/.test(content[tokStart - 1])) tokStart--;
+      let tokEnd = rel;
+      while (tokEnd < content.length && !/\s/.test(content[tokEnd])) tokEnd++;
+      const token = content.slice(tokStart, tokEnd);
+      return {
+        kind: 'class',
+        token,
+        start: absContentStart + tokStart,
+        end: absContentStart + tokEnd,
+      };
+    }
   }
 
   return undefined;

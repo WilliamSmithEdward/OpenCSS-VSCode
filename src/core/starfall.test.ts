@@ -422,5 +422,13 @@ describe('StarfallCSS integration', () => {
     const php = `$builder->add('title', TextType::class, ['attr' => ['data-sf' => 'deck | pad:4', 'data-sf-slot' => '@header']]);`;
     expect(markupContextAt(php, php.indexOf('deck') + 2)?.token).toBe('deck');
     expect(markupContextAt(php, php.indexOf('@header') + 2)?.token).toBe('@header');
+
+    // StarfallCSS v1.8.6 object-literal & PHP-array class properties (`className:`, `*ClassName:`, `class:`)
+    const monaco = `const dec = { options: { inlineClassName: 'card-title active-row', className: 'deck-shell' } };`;
+    expect(markupContextAt(monaco, monaco.indexOf('card-title') + 2)).toMatchObject({ kind: 'class', token: 'card-title' });
+    expect(markupContextAt(monaco, monaco.indexOf('deck-shell') + 2)).toMatchObject({ kind: 'class', token: 'deck-shell' });
+
+    const phpCls = `$opts = ['class' => 'hero-banner'];`;
+    expect(markupContextAt(phpCls, phpCls.indexOf('hero-banner') + 2)).toMatchObject({ kind: 'class', token: 'hero-banner' });
   });
 });
