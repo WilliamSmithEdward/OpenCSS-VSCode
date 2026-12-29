@@ -85,6 +85,25 @@ suite('OpenCSS VS Code integration', () => {
     assert.strictEqual(api.settingsOpen(), true);
   });
 
+  test('ignores virtual diff/snapshot URI schemes for diagnostics and workspace indexing', async () => {
+    const scheme = 'chat-editing-snapshot-text-model';
+    const reg = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+      provideTextDocumentContent: () => '.before-only { bogus-prop: 1px; }',
+    });
+    try {
+      const filesBefore = api.stats().files;
+      const virtualUri = vscode.Uri.parse(`${scheme}:///before/components.css`);
+      const doc = await vscode.workspace.openTextDocument(virtualUri);
+      await vscode.languages.setTextDocumentLanguage(doc, 'css');
+      await new Promise((r) => setTimeout(r, 250));
+      const openCssDiags = vscode.languages.getDiagnostics(virtualUri).filter((d) => d.source === 'OpenCSS');
+      assert.strictEqual(openCssDiags.length, 0, 'Virtual snapshot document should not produce OpenCSS diagnostics');
+      assert.strictEqual(api.stats().files, filesBefore, 'Virtual snapshot document should not be indexed');
+    } finally {
+      reg.dispose();
+    }
+  });
+
   test('has no unresolved %key% placeholders in package.json', () => {
     const root = join(__dirname, '../..');
     const pkg = readFileSync(join(root, 'package.json'), 'utf8');

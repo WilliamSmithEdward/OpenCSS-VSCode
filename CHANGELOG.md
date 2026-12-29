@@ -2,6 +2,10 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## Unreleased
+
+- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics and workspace indexing so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
+
 ## 1.1.3
 
 - **StarfallCSS v1.8.3 parity**: Added `@contrast-ignore` and `@contrast-role non-text` directives, generalized `@interface @require` hover docs, `$color.focus` default theme token, `--sf-btn-radius` on `ui-btn`, `data-sf-slot` attribute and generic `sf.template<...>()`, `sfTemplate()`, `sf.slot()` markup adjacency, plus regression coverage for nested `@slot` inside `@cq(...)` and `@md`.
