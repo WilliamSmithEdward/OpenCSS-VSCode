@@ -4,7 +4,8 @@ All notable changes to OpenCSS will be documented in this file.
 
 ## Unreleased
 
-- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics and workspace indexing so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
+- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics, workspace indexing, CodeLenses, inlay hints, code actions, and rename so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
+- Preserve open markup StarfallCSS WCAG contrast diagnostics during workspace diagnostic sweeps when `opencss.diagnostics.scope` is `'open'`, and guard on-save external CLI runners to `file` URIs.
 
 ## 1.1.3
 

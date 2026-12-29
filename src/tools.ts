@@ -186,6 +186,7 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   };
 
   const saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
+    if (doc.uri.scheme !== 'file') return;
     const isStyle = ['css', 'scss', 'less', 'postcss', 'starfall'].includes(doc.languageId);
     if (isStyle) {
       const mode = vscode.workspace.getConfiguration('opencss', doc.uri).get<string>('stylelint.run', 'never');

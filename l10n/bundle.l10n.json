@@ -2,6 +2,7 @@
   "1 reference": "1 reference",
   "Analyse Workspace (Stylelint)": "Analyse Workspace (Stylelint)",
   "Baseline Target": "Baseline Target",
+  "Cannot rename in a read-only document.": "Cannot rename in a read-only document.",
   "Cannot rename this CSS token.": "Cannot rename this CSS token.",
   "Choose conversion direction": "Choose conversion direction",
   "Click to configure OpenCSS target and root font size.": "Click to configure OpenCSS target and root font size.",

@@ -332,7 +332,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     const scope = vscode.workspace.getConfiguration('opencss').get<string>('diagnostics.scope', 'open');
     const openKeys = new Set(
       vscode.workspace.textDocuments
-        .filter((d) => isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri))
+        .filter((d) => (isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri))
         .map((d) => d.uri.toString()),
     );
     if (scope !== 'workspace') {
@@ -495,12 +495,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const renameProvider = vscode.languages.registerRenameProvider(STYLE_SELECTOR, {
     prepareRename(document, position) {
+      if (!isRealDocumentUri(document.uri)) throw new Error(vscode.l10n.t('Cannot rename in a read-only document.'));
       const doc = workspace.doc(document);
       const target = workspace.service.targetAt(doc, offsetOf(doc, position));
       if (!target) throw new Error(vscode.l10n.t('Cannot rename this CSS token.'));
       return { range: rangeOf(doc, target.span), placeholder: target.name };
     },
     async provideRenameEdits(document, position, newName, token) {
+      if (!isRealDocumentUri(document.uri)) return undefined;
       const doc = workspace.doc(document);
       const offset = offsetOf(doc, position);
       const target = workspace.service.targetAt(doc, offset);
@@ -564,6 +566,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const inlayHintsProvider = vscode.languages.registerInlayHintsProvider(STYLE_SELECTOR, {
     provideInlayHints(document, range) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
       const hints = workspace.service.inlayHints(
@@ -628,6 +631,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const codeLensProvider = vscode.languages.registerCodeLensProvider(STYLE_SELECTOR, {
     provideCodeLenses(document) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       if (doc.src.length > MAX_HEAVY_DOC_BYTES) return [];
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
@@ -737,6 +741,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const codeActionProvider = vscode.languages.registerCodeActionsProvider(STYLE_SELECTOR, {
     provideCodeActions(document, range, context) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
@@ -1073,6 +1078,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const markupCodeAction = vscode.languages.registerCodeActionsProvider(MARKUP_SELECTOR, {
     provideCodeActions(document, range) {
+      if (!isRealDocumentUri(document.uri)) return [];
       if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
       const { ctx, baseOffset } = markupWindowAt(document, range.start);
       if (!ctx || ctx.kind !== 'starfall' || !ctx.attrValue || ctx.attrStart === undefined) return [];
