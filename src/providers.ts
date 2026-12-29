@@ -28,7 +28,7 @@ import {
 } from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
 import type { ToolsController } from './tools';
-import { isStyleLanguage, offsetOf, rangeOf, type Workspace } from './workspace';
+import { isRealDocumentUri, isStyleLanguage, offsetOf, rangeOf, type Workspace } from './workspace';
 
 export const STYLE_SELECTOR: vscode.DocumentSelector = [
   { language: 'css' },
@@ -112,7 +112,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const update = (editor: vscode.TextEditor | undefined): void => {
-    if (!editor || !isStyleLanguage(editor.document.languageId)) return;
+    if (!editor || !isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) return;
     const keywords = vscode.workspace.getConfiguration('opencss', editor.document.uri)
       .get<string[]>('todo.keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
     if (keywords.length === 0) {
@@ -161,7 +161,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
       }),
       vscode.window.onDidChangeActiveTextEditor(update),
       vscode.workspace.onDidChangeTextDocument((e) => {
-        if (!isStyleLanguage(e.document.languageId)) return;
+        if (!isStyleLanguage(e.document.languageId) || !isRealDocumentUri(e.document.uri)) return;
         const ed = vscode.window.visibleTextEditors.find((v) => v.document === e.document);
         if (ed) schedule(ed);
       }),
@@ -201,7 +201,15 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const diagExcludeCache = new Map<string, RegExp[]>();
   const getDiagExcludes = (cfg: vscode.WorkspaceConfiguration): RegExp[] => {
-    const globs = cfg.get<string[]>('diagnostics.exclude', ['**/node_modules/**', '**/dist/**', '**/build/**', '**/*.min.css']);
+    const globs = cfg.get<string[]>('diagnostics.exclude', [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/build/**',
+      '**/public/assets/**',
+      '**/public/build/**',
+      '**/public/bundles/**',
+      '**/*.min.css',
+    ]);
     const key = globs.join('\0');
     let list = diagExcludeCache.get(key);
     if (!list) {
@@ -220,6 +228,10 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const computeDiagnosticsForDoc = (uri: vscode.Uri, doc: Doc): void => {
     if (disposed) return;
+    if (!isRealDocumentUri(uri)) {
+      diags.delete(uri);
+      return;
+    }
     const cfg = vscode.workspace.getConfiguration('opencss', uri);
     if (
       !cfg.get<boolean>('diagnostics.enable', true) ||
@@ -277,6 +289,10 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade']);
   const computeMarkupDiagnostics = (document: vscode.TextDocument): void => {
     if (disposed || !MARKUP_DIAG_LANGS.has(document.languageId)) return;
+    if (!isRealDocumentUri(document.uri)) {
+      diags.delete(document.uri);
+      return;
+    }
     const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
     if (!cfg.get<boolean>('markupIntegration', true) || !cfg.get<boolean>('diagnostics.enable', true)) {
       diags.delete(document.uri);
@@ -303,7 +319,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const diagTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const scheduleDiagnostics = (document: vscode.TextDocument): void => {
-    if (disposed) return;
+    if (disposed || !isRealDocumentUri(document.uri)) return;
     const isStyle = isStyleLanguage(document.languageId);
     const isMarkup = MARKUP_DIAG_LANGS.has(document.languageId);
     if (!isStyle && !isMarkup) return;
@@ -322,7 +338,11 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     if (disposed) return;
     const gen = ++sweepGen;
     const scope = vscode.workspace.getConfiguration('opencss').get<string>('diagnostics.scope', 'open');
-    const openKeys = new Set(vscode.workspace.textDocuments.filter((d) => isStyleLanguage(d.languageId)).map((d) => d.uri.toString()));
+    const openKeys = new Set(
+      vscode.workspace.textDocuments
+        .filter((d) => (isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri))
+        .map((d) => d.uri.toString()),
+    );
     if (scope !== 'workspace') {
       // Clear diagnostics for closed files when switching back to 'open' scope
       const toDelete: vscode.Uri[] = [];
@@ -360,6 +380,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   };
 
   for (const d of vscode.workspace.textDocuments) {
+    if (!isRealDocumentUri(d.uri)) continue;
     if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
     else if (MARKUP_DIAG_LANGS.has(d.languageId)) computeMarkupDiagnostics(d);
   }
@@ -482,12 +503,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const renameProvider = vscode.languages.registerRenameProvider(STYLE_SELECTOR, {
     prepareRename(document, position) {
+      if (!isRealDocumentUri(document.uri)) throw new Error(vscode.l10n.t('Cannot rename in a read-only document.'));
       const doc = workspace.doc(document);
       const target = workspace.service.targetAt(doc, offsetOf(doc, position));
       if (!target) throw new Error(vscode.l10n.t('Cannot rename this CSS token.'));
       return { range: rangeOf(doc, target.span), placeholder: target.name };
     },
     async provideRenameEdits(document, position, newName, token) {
+      if (!isRealDocumentUri(document.uri)) return undefined;
       const doc = workspace.doc(document);
       const offset = offsetOf(doc, position);
       const target = workspace.service.targetAt(doc, offset);
@@ -551,6 +574,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const inlayHintsProvider = vscode.languages.registerInlayHintsProvider(STYLE_SELECTOR, {
     provideInlayHints(document, range) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
       const hints = workspace.service.inlayHints(
@@ -615,6 +639,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const codeLensProvider = vscode.languages.registerCodeLensProvider(STYLE_SELECTOR, {
     provideCodeLenses(document) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       if (doc.src.length > MAX_HEAVY_DOC_BYTES) return [];
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
@@ -724,6 +749,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const codeActionProvider = vscode.languages.registerCodeActionsProvider(STYLE_SELECTOR, {
     provideCodeActions(document, range, context) {
+      if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
@@ -1060,6 +1086,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const markupCodeAction = vscode.languages.registerCodeActionsProvider(MARKUP_SELECTOR, {
     provideCodeActions(document, range) {
+      if (!isRealDocumentUri(document.uri)) return [];
       if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
       const { ctx, baseOffset } = markupWindowAt(document, range.start);
       if (!ctx || ctx.kind !== 'starfall' || !ctx.attrValue || ctx.attrStart === undefined) return [];
@@ -1284,7 +1311,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     workspace.onDidChange(() => {
       updateStatusBar();
       for (const d of vscode.workspace.textDocuments) {
-        if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+        if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
       }
       scheduleWorkspaceSweep();
     }),
@@ -1294,13 +1321,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
       if (e.affectsConfiguration('opencss.diagnostics') || e.affectsConfiguration('opencss.target')) {
         for (const d of vscode.workspace.textDocuments) {
-          if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+          if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
         }
         scheduleWorkspaceSweep();
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
     vscode.workspace.onDidOpenTextDocument((d) => {
+      if (!isRealDocumentUri(d.uri)) return;
       if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
       else if (MARKUP_DIAG_LANGS.has(d.languageId)) computeMarkupDiagnostics(d);
     }),

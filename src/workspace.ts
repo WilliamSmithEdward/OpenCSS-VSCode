@@ -22,6 +22,7 @@ const MAX_OPEN_PARSE_BYTES = 4_000_000;
 const MAX_EXCLUDE_CACHE_ENTRIES = 16;
 const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss,sf}';
 const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss', 'starfall']);
+const REAL_DOCUMENT_SCHEMES = new Set(['file', 'untitled', 'vscode-remote']);
 const utf8Decoder = new TextDecoder('utf-8');
 
 export type Text = Pick<Doc, 'src'>;
@@ -29,6 +30,16 @@ const lineStarts = new WeakMap<Text, number[]>();
 
 export function isStyleLanguage(langId: string): boolean {
   return STYLE_LANGS.has(langId);
+}
+
+/**
+ * True for real editable workspace documents (`file`, `untitled`, `vscode-remote`).
+ * Excludes virtual diff/snapshot models (e.g. Copilot Edits `chat-editing-snapshot-text-model:`,
+ * `git:`, `gitfs:`, review/diff panes) so "before" snapshots never pollute the workspace index
+ * or produce duplicate diagnostics alongside the working file.
+ */
+export function isRealDocumentUri(uri: vscode.Uri): boolean {
+  return REAL_DOCUMENT_SCHEMES.has(uri.scheme);
 }
 
 export function offsetOf(doc: Text, pos: vscode.Position): number {
@@ -113,14 +124,14 @@ export class Workspace implements vscode.Disposable {
       }),
       vscode.workspace.onDidOpenTextDocument((d) => {
         if (this.disposed) return;
-        if (isStyleLanguage(d.languageId)) {
+        if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
           this.updateOpen(d);
           this.scheduleChange();
         }
       }),
       vscode.workspace.onDidChangeTextDocument((e) => {
         if (this.disposed) return;
-        if (isStyleLanguage(e.document.languageId)) {
+        if (isStyleLanguage(e.document.languageId) && isRealDocumentUri(e.document.uri)) {
           this.stale.add(e.document);
         }
       }),
@@ -198,6 +209,9 @@ export class Workspace implements vscode.Disposable {
       '**/.git/**',
       '**/dist/**',
       '**/build/**',
+      '**/public/assets/**',
+      '**/public/build/**',
+      '**/public/bundles/**',
       '**/.next/**',
       '**/.nuxt/**',
       '**/coverage/**',
@@ -267,7 +281,8 @@ export class Workspace implements vscode.Disposable {
 
   private updateOpen(document: vscode.TextDocument): Doc {
     const key = document.uri.toString();
-    const existing = this.openDocs.get(key);
+    const real = isRealDocumentUri(document.uri);
+    const existing = real ? this.openDocs.get(key) : undefined;
     if (existing && existing.version === document.version) {
       return existing.doc;
     }
@@ -287,7 +302,7 @@ export class Workspace implements vscode.Disposable {
           info: { uri: key, dialect, symbols: [], imports: [] },
         }
       : openDoc(key, src, dialect);
-    if (!document.isClosed && !this.disposed) {
+    if (real && !document.isClosed && !this.disposed) {
       this.openDocs.set(key, { version: document.version, doc });
       if (src.length <= openLimit) {
         this.index.set(doc.info);
@@ -329,7 +344,7 @@ export class Workspace implements vscode.Disposable {
         // Index open documents first
         for (const d of vscode.workspace.textDocuments) {
           if (this.disposed || gen !== this.scanGen) return;
-          if (isStyleLanguage(d.languageId)) {
+          if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
             this.updateOpen(d);
           }
         }

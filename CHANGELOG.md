@@ -2,6 +2,12 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.1.4
+
+- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics, workspace indexing, TODO highlighting, CodeLenses, inlay hints, code actions, and rename so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
+- Preserve open markup StarfallCSS WCAG contrast diagnostics during workspace diagnostic sweeps when `opencss.diagnostics.scope` is `'open'`, and guard on-save external CLI runners to `file` URIs.
+- **StarfallCSS v1.8.5 - v1.8.6 parity**: Added markup adjacency (completion, hover, Go to Definition) for Twig hashes (`{ 'data-sf': '...' }`), PHP FormBuilder arrays (`['data-sf' => '...']`), JS keyed objects, and object-literal/PHP-array class properties (`className:`, `*ClassName:`, `*_class_name:`, `class:`), and excluded compiled framework asset directories (`**/public/assets/**`, `**/public/build/**`, `**/public/bundles/**`) from default indexing and diagnostics.
+
 ## 1.1.3
 
 - **StarfallCSS v1.8.3 parity**: Added `@contrast-ignore` and `@contrast-role non-text` directives, generalized `@interface @require` hover docs, `$color.focus` default theme token, `--sf-btn-radius` on `ui-btn`, `data-sf-slot` attribute and generic `sf.template<...>()`, `sfTemplate()`, `sf.slot()` markup adjacency, plus regression coverage for nested `@slot` inside `@cq(...)` and `@md`.
