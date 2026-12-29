@@ -112,7 +112,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const update = (editor: vscode.TextEditor | undefined): void => {
-    if (!editor || !isStyleLanguage(editor.document.languageId)) return;
+    if (!editor || !isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) return;
     const keywords = vscode.workspace.getConfiguration('opencss', editor.document.uri)
       .get<string[]>('todo.keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
     if (keywords.length === 0) {
@@ -161,7 +161,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
       }),
       vscode.window.onDidChangeActiveTextEditor(update),
       vscode.workspace.onDidChangeTextDocument((e) => {
-        if (!isStyleLanguage(e.document.languageId)) return;
+        if (!isStyleLanguage(e.document.languageId) || !isRealDocumentUri(e.document.uri)) return;
         const ed = vscode.window.visibleTextEditors.find((v) => v.document === e.document);
         if (ed) schedule(ed);
       }),
@@ -201,7 +201,15 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   const diagExcludeCache = new Map<string, RegExp[]>();
   const getDiagExcludes = (cfg: vscode.WorkspaceConfiguration): RegExp[] => {
-    const globs = cfg.get<string[]>('diagnostics.exclude', ['**/node_modules/**', '**/dist/**', '**/build/**', '**/*.min.css']);
+    const globs = cfg.get<string[]>('diagnostics.exclude', [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/build/**',
+      '**/public/assets/**',
+      '**/public/build/**',
+      '**/public/bundles/**',
+      '**/*.min.css',
+    ]);
     const key = globs.join('\0');
     let list = diagExcludeCache.get(key);
     if (!list) {

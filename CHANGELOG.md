@@ -4,8 +4,9 @@ All notable changes to OpenCSS will be documented in this file.
 
 ## Unreleased
 
-- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics, workspace indexing, CodeLenses, inlay hints, code actions, and rename so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
+- Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics, workspace indexing, TODO highlighting, CodeLenses, inlay hints, code actions, and rename so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.
 - Preserve open markup StarfallCSS WCAG contrast diagnostics during workspace diagnostic sweeps when `opencss.diagnostics.scope` is `'open'`, and guard on-save external CLI runners to `file` URIs.
+- **StarfallCSS v1.8.5 parity**: Added markup adjacency (completion, hover, Go to Definition) for Twig hashes (`{ 'data-sf': '...' }`), PHP FormBuilder arrays (`['data-sf' => '...']`), and JS keyed objects, and excluded compiled framework asset directories (`**/public/assets/**`, `**/public/build/**`, `**/public/bundles/**`) from default indexing and diagnostics.
 
 ## 1.1.3
 

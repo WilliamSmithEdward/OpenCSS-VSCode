@@ -17,6 +17,7 @@ export interface MarkupContext {
 
 const CLASS_ATTR_RE = /\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
 const DATA_SF_ATTR_RE = /\bdata-sf(?:-slot)?\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\})/g;
+const SF_KEYED_RE = /['"]data-sf(?:-slot)?['"]\s*(?::|=>)\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const SF_CALL_RE = /\bsf(?:Template|Slot|\.(?:create|template|slot))?(?:<[^<>()]{1,120}>)?\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 const VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]*)/g;
 
@@ -42,16 +43,22 @@ export function markupContextAt(src: string, offset: number): MarkupContext | un
   const winEnd = Math.min(src.length, offset + 512);
   const win = src.slice(winStart, winEnd);
 
-  // 1. StarfallCSS `data-sf="..."` attribute or `sf('...')` / `sf.create('...')` call
-  for (const re of [DATA_SF_ATTR_RE, SF_CALL_RE]) {
+  // 1. StarfallCSS `data-sf="..."` / `data-sf-slot="..."`, Twig/PHP/JS keyed `'data-sf': '...'` / `'data-sf' => '...'`, or `sf('...')` calls
+  for (const re of [DATA_SF_ATTR_RE, SF_KEYED_RE, SF_CALL_RE]) {
     re.lastIndex = 0;
     let sm: RegExpExecArray | null;
     while ((sm = re.exec(win)) !== null) {
       const content = sm[1] ?? sm[2] ?? sm[3] ?? sm[4] ?? sm[5] ?? '';
-      const searchFrom = re === SF_CALL_RE ? sm[0].indexOf('(') : sm[0].indexOf('=');
-      const from = searchFrom >= 0 ? searchFrom : 0;
-      const quoteIdx = Math.max(sm[0].indexOf('"', from), sm[0].indexOf("'", from), sm[0].indexOf('`', from));
-      const contentRelStart = quoteIdx >= 0 ? quoteIdx + 1 : sm[0].indexOf(content);
+      let contentRelStart: number;
+      if (re === SF_KEYED_RE) {
+        const sep = /['"]\s*(?::|=>)\s*["'`]/.exec(sm[0]);
+        contentRelStart = sep ? sep.index + sep[0].length : sm[0].indexOf(content);
+      } else {
+        const searchFrom = re === SF_CALL_RE ? sm[0].indexOf('(') : sm[0].indexOf('=');
+        const from = searchFrom >= 0 ? searchFrom : 0;
+        const quoteIdx = Math.max(sm[0].indexOf('"', from), sm[0].indexOf("'", from), sm[0].indexOf('`', from));
+        contentRelStart = quoteIdx >= 0 ? quoteIdx + 1 : sm[0].indexOf(content);
+      }
       const absContentStart = winStart + sm.index + contentRelStart;
       const absContentEnd = absContentStart + content.length;
       if (offset < absContentStart || offset > absContentEnd) continue;

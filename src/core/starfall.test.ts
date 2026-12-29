@@ -414,5 +414,13 @@ describe('StarfallCSS integration', () => {
 
     const tsx3 = `const c = sf.slot<'deck'>('@footer | pad:2');`;
     expect(markupContextAt(tsx3, tsx3.indexOf('@footer') + 2)?.token).toBe('@footer');
+
+    // StarfallCSS v1.8.5 Twig hash, PHP FormBuilder array, and JS keyed object literals
+    const twig = `{{ form_widget(form.name, { attr: { 'data-sf': 'ui-input | w:full' } }) }}`;
+    expect(markupContextAt(twig, twig.indexOf('ui-input') + 2)?.token).toBe('ui-input');
+
+    const php = `$builder->add('title', TextType::class, ['attr' => ['data-sf' => 'deck | pad:4', 'data-sf-slot' => '@header']]);`;
+    expect(markupContextAt(php, php.indexOf('deck') + 2)?.token).toBe('deck');
+    expect(markupContextAt(php, php.indexOf('@header') + 2)?.token).toBe('@header');
   });
 });

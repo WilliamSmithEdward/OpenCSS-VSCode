@@ -368,6 +368,9 @@
               "**/.git/**",
               "**/dist/**",
               "**/build/**",
+              "**/public/assets/**",
+              "**/public/build/**",
+              "**/public/bundles/**",
               "**/.next/**",
               "**/.nuxt/**",
               "**/coverage/**",
@@ -416,6 +419,9 @@
               "**/node_modules/**",
               "**/dist/**",
               "**/build/**",
+              "**/public/assets/**",
+              "**/public/build/**",
+              "**/public/bundles/**",
               "**/*.min.css"
             ],
             "description": "%configuration.Diagnostics.exclude.description%"
