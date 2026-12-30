@@ -138,10 +138,12 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
       for (const f of folders) {
         if (disposed) return;
         const cwd = f.uri.fsPath;
-        const custom = vscode.workspace.getConfiguration('opencss', f.uri).get<string>('starfall.command', '').trim();
+        const cfg = vscode.workspace.getConfiguration('opencss', f.uri);
+        const custom = cfg.get<string>('starfall.command', '').trim();
+        const strict = cfg.get<boolean>('starfall.strict', false);
         const parts = custom ? splitCommandArgs(custom) : [resolveBin(cwd, 'starfall')];
         const [bin, ...baseArgs] = parts;
-        const args = [...baseArgs, 'check', '--json'];
+        const args = strict ? [...baseArgs, 'check', '--strict', '--json'] : [...baseArgs, 'check', '--json'];
         log.info(`Running Starfall check: ${bin} ${args.join(' ')}`);
         const { stdout, stderr } = await execStdin(bin, args, cwd, activeChildren);
         if (disposed) return;
@@ -152,8 +154,9 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
           const list = byFile.get(absFile) ?? [];
           if (list.length >= 500) continue;
           const line = Math.max(0, item.line - 1);
+          const col = Math.max(0, item.column - 1);
           const d = new vscode.Diagnostic(
-            new vscode.Range(line, 0, line, 200),
+            new vscode.Range(line, col, line, Math.max(col + 1, 200)),
             item.message,
             item.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
           );
@@ -185,6 +188,15 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     return !disposed && res.code === 0 && res.stdout.length > 0 ? res.stdout : undefined;
   };
 
+  const changeWatcher = vscode.workspace.onDidChangeTextDocument((e) => {
+    if (disposed || e.contentChanges.length === 0 || e.document.uri.scheme !== 'file') return;
+    // Clear stale on-disk CLI diagnostics (e.g. Stylelint / `starfall check` contrast warnings)
+    // as soon as the working buffer changes (including unapplied Copilot edits); `onDidSaveTextDocument`
+    // will re-check once saved or rolled back.
+    if (diags.has(e.document.uri)) diags.delete(e.document.uri);
+    if (sfDiags.has(e.document.uri)) sfDiags.delete(e.document.uri);
+  });
+
   const saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
     if (doc.uri.scheme !== 'file') return;
     const isStyle = ['css', 'scss', 'less', 'postcss', 'starfall'].includes(doc.languageId);
@@ -211,7 +223,7 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   });
 
   return {
-    disposables: [cleanup, diags, sfDiags, saveWatcher, analyseCmd, starfallCheckCmd],
+    disposables: [cleanup, diags, sfDiags, changeWatcher, saveWatcher, analyseCmd, starfallCheckCmd],
     runStylelintFile,
     runStylelintWorkspace,
     runStarfallCheck,

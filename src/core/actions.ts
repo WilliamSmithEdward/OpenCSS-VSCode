@@ -13,6 +13,7 @@
 import { pathAt, walk, type AtRule, type Declaration, type Rule, type Span, type Statement } from './ast';
 import type { Problem } from './checks';
 import { findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb } from './color';
+import { fixCalcSpacing } from './compile';
 import { CONCENTRIC_RANK } from './data';
 import type { Index } from './index';
 import type { Doc } from './service';
@@ -209,8 +210,43 @@ export function fixAllEdits(doc: Doc, problems: readonly Problem[]): TextEdit[] 
       if (Object.hasOwn(DEPRECATED_REPLACEMENTS, prop)) {
         edits.push({ span: { start: p.start, end: p.end }, newText: DEPRECATED_REPLACEMENTS[prop] });
       }
+    } else if (p.code === 'ineffective-property' && p.unnecessary) {
+      const nodes = pathAt(doc.ast, p.start);
+      const decl = nodes.find((n): n is Declaration => n.kind === 'Declaration');
+      if (decl) {
+        const ls = doc.src.lastIndexOf('\n', decl.start - 1) + 1;
+        const end = doc.src[decl.end] === '\r' && doc.src[decl.end + 1] === '\n' ? decl.end + 2 : doc.src[decl.end] === '\n' ? decl.end + 1 : decl.end;
+        edits.push({ span: { start: ls, end }, newText: '' });
+      }
     }
   }
+  // Also auto-fix `calc()` spacing violations across the document
+  walk(doc.ast, (node) => {
+    if (node.kind !== 'Declaration' || !node.value || node.value.length > 16_384 || !/calc\(/i.test(node.value)) return;
+    const calcHeadRe = /\bcalc\(/gi;
+    let cm: RegExpExecArray | null;
+    while ((cm = calcHeadRe.exec(node.value)) !== null) {
+      const openIdx = cm.index + cm[0].length - 1;
+      let depth = 0;
+      let closeIdx = -1;
+      for (let k = openIdx; k < node.value.length; k++) {
+        if (node.value[k] === '(') depth++;
+        else if (node.value[k] === ')') {
+          depth--;
+          if (depth === 0) { closeIdx = k; break; }
+        }
+      }
+      if (closeIdx < 0) continue;
+      const rawCalc = node.value.slice(cm.index, closeIdx + 1);
+      const fixed = fixCalcSpacing(rawCalc);
+      if (fixed) {
+        edits.push({
+          span: { start: node.valueSpan.start + cm.index, end: node.valueSpan.start + closeIdx + 1 },
+          newText: fixed,
+        });
+      }
+    }
+  });
   // Remove any overlapping spans
   edits.sort((a, b) => a.span.start - b.span.start);
   const clean: TextEdit[] = [];
@@ -247,7 +283,7 @@ export function codeActions(
   for (const p of problems) {
     if (p.end < span.start || p.start > span.end) continue;
 
-    if (p.code === 'unknown-property' && p.suggestion) {
+    if ((p.code === 'unknown-property' || p.code === 'unknown-at-rule' || p.code === 'unknown-pseudo') && p.suggestion) {
       actions.push({
         title: `Change to '${p.suggestion}'`,
         kind: 'quickfix',
@@ -261,14 +297,26 @@ export function codeActions(
         isPreferred: true,
         edits: [{ span: { start: p.start, end: p.end }, newText: '0' }],
       });
-    } else if (p.code === 'duplicate-property') {
+    } else if (p.code === 'duplicate-property' || (p.code === 'ineffective-property' && p.unnecessary)) {
       const nodes = pathAt(doc.ast, p.start);
       const decl = nodes.find((n): n is Declaration => n.kind === 'Declaration');
       if (decl) {
         const ls = doc.src.lastIndexOf('\n', decl.start - 1) + 1;
         const end = doc.src[decl.end] === '\r' && doc.src[decl.end + 1] === '\n' ? decl.end + 2 : doc.src[decl.end] === '\n' ? decl.end + 1 : decl.end;
         actions.push({
-          title: `Remove duplicate '${decl.property}'`,
+          title: p.code === 'duplicate-property' ? `Remove duplicate '${decl.property}'` : `Remove ineffective '${decl.property}'`,
+          kind: 'quickfix',
+          edits: [{ span: { start: ls, end }, newText: '' }],
+        });
+      }
+    } else if (p.code === 'unused-symbol') {
+      const nodes = pathAt(doc.ast, p.start);
+      const at = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule');
+      if (at) {
+        const ls = doc.src.lastIndexOf('\n', at.start - 1) + 1;
+        const end = doc.src[at.end] === '\r' && doc.src[at.end + 1] === '\n' ? at.end + 2 : doc.src[at.end] === '\n' ? at.end + 1 : at.end;
+        actions.push({
+          title: `Remove unused @${at.name}`,
           kind: 'quickfix',
           edits: [{ span: { start: ls, end }, newText: '' }],
         });
@@ -312,21 +360,33 @@ export function codeActions(
   const rule = [...nodes].reverse().find((n): n is Rule => n.kind === 'Rule');
 
   if (decl && decl.value && decl.value.length <= 16_384) {
-    // Quick fix for calc() missing whitespace around '+' or '-'
+    // Quick fix for calc() missing whitespace around '+' or '-' (supports nested parens like `calc(var(--w)+10px)`)
     if (/calc\(/i.test(decl.value)) {
-      const calcRe = /\bcalc\(([^()]+)\)/gi;
+      const calcHeadRe = /\bcalc\(/gi;
       let cm: RegExpExecArray | null;
-      while ((cm = calcRe.exec(decl.value)) !== null) {
+      while ((cm = calcHeadRe.exec(decl.value)) !== null) {
+        const openIdx = cm.index + cm[0].length - 1;
+        let depth = 0;
+        let closeIdx = -1;
+        for (let k = openIdx; k < decl.value.length; k++) {
+          if (decl.value[k] === '(') depth++;
+          else if (decl.value[k] === ')') {
+            depth--;
+            if (depth === 0) { closeIdx = k; break; }
+          }
+        }
+        if (closeIdx < 0) continue;
         const cStart = decl.valueSpan.start + cm.index;
-        const cEnd = cStart + cm[0].length;
+        const cEnd = decl.valueSpan.start + closeIdx + 1;
         if (span.end >= cStart && span.start <= cEnd) {
-          const fixedInner = cm[1].replace(/(\d+(?:\.\d+)?(?:[a-z%]+)?|\))([+-])(\d|\.|var\()/gi, '$1 $2 $3');
-          if (fixedInner !== cm[1]) {
+          const rawCalc = decl.value.slice(cm.index, closeIdx + 1);
+          const fixed = fixCalcSpacing(rawCalc);
+          if (fixed) {
             actions.push({
               title: 'Add required whitespace around operator in calc()',
               kind: 'quickfix',
               isPreferred: true,
-              edits: [{ span: { start: cStart, end: cEnd }, newText: `calc(${fixedInner})` }],
+              edits: [{ span: { start: cStart, end: cEnd }, newText: fixed }],
             });
           }
           break;

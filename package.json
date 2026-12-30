@@ -2,7 +2,7 @@
   "name": "opencss",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -607,6 +607,13 @@
             "restricted": true,
             "default": "",
             "description": "%configuration.Tools.starfallCommand.description%"
+          },
+          "opencss.starfall.strict": {
+            "type": "boolean",
+            "order": 7,
+            "scope": "resource",
+            "default": false,
+            "description": "%configuration.Tools.starfallStrict.description%"
           }
         }
       }

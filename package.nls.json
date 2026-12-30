@@ -58,5 +58,6 @@
   "configuration.Tools.biomeCommand.description": "Custom Biome command override (trusted workspaces only).",
   "configuration.Tools.lightningcssCommand.description": "Custom Lightning CSS command override (trusted workspaces only).",
   "configuration.Tools.starfallCheck.description": "When to run the project's StarfallCSS CLI check (`starfall check`).",
-  "configuration.Tools.starfallCommand.description": "Custom StarfallCSS CLI command override (trusted workspaces only)."
+  "configuration.Tools.starfallCommand.description": "Custom StarfallCSS CLI command override (trusted workspaces only).",
+  "configuration.Tools.starfallStrict.description": "Pass `--strict` to `starfall check --json` to include same-scope conflicts, WCAG `@theme` audits, and interactive a11y checks."
 }

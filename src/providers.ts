@@ -24,7 +24,7 @@ import {
 import { resolveNestedSelector } from './core/specificity';
 import {
   explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens,
-  STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
+  splitDataSfModifierPrefix, STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
 } from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
 import type { ToolsController } from './tools';
@@ -269,9 +269,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         items.push(d);
       }
 
+      const severityOverrides = cfg.get<Record<string, Severity>>('diagnostics.severity', {});
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
         problems: cfg.get<boolean>('diagnostics.problems', true),
-        severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+        severityOverrides,
+        workspaceIndexed: workspace.indexed,
+        isSymbolUsed: workspace.indexed
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
+          : undefined,
       });
       for (const p of problems) {
         if (items.length >= MAX_DIAGNOSTICS) break;
@@ -279,7 +284,42 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         d.source = 'OpenCSS';
         d.code = p.code;
         if (p.code === 'deprecated-property') d.tags = [vscode.DiagnosticTag.Deprecated];
+        else if (p.unnecessary) d.tags = [vscode.DiagnosticTag.Unnecessary];
         items.push(d);
+      }
+
+      // Broken relative @import / @use / @forward / composes path check on `file:` URIs
+      const brokenSev = severityOverrides['broken-import'] ?? 'warning';
+      if (uri.scheme === 'file' && cfg.get<boolean>('diagnostics.problems', true) && brokenSev !== 'off') {
+        const baseDir = dirname(uri.fsPath);
+        for (const imp of doc.info.imports) {
+          if (items.length >= MAX_DIAGNOSTICS) break;
+          if (!imp.target.startsWith('./') && !imp.target.startsWith('../')) continue;
+          const resolved = resolve(baseDir, imp.target);
+          const dir = dirname(resolved);
+          const base = basename(resolved);
+          const candidates = [
+            resolved,
+            `${resolved}.css`,
+            `${resolved}.scss`,
+            `${resolved}.less`,
+            `${resolved}.sf.css`,
+            `${resolved}.sf`,
+            resolve(dir, `_${base}`),
+            resolve(dir, `_${base}.scss`),
+            resolve(dir, `_${base}.css`),
+          ];
+          if (!candidates.some((c) => existsSync(c))) {
+            const d = new vscode.Diagnostic(
+              rangeOf(doc, imp.span),
+              vscode.l10n.t("Cannot find imported stylesheet '{0}'", imp.target),
+              mapSeverity(brokenSev),
+            );
+            d.source = 'OpenCSS';
+            d.code = 'broken-import';
+            items.push(d);
+          }
+        }
       }
     }
 
@@ -755,6 +795,10 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
         problems: cfg.get<boolean>('diagnostics.problems', true),
         severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+        workspaceIndexed: workspace.indexed,
+        isSymbolUsed: workspace.indexed
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
+          : undefined,
       });
       const actions = codeActions(
         doc,
@@ -879,18 +923,25 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     {
       provideCompletionItems(document, position) {
         if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
-        const { ctx } = markupWindowAt(document, position);
+        const { ctx, baseOffset } = markupWindowAt(document, position);
         if (!ctx) return [];
         workspace.flush();
         const prefix = ctx.token.toLowerCase();
         if (ctx.kind === 'starfall') {
+          const { modPrefix, rest } = splitDataSfModifierPrefix(ctx.token);
+          const filterPrefix = (modPrefix ? rest : ctx.token).toLowerCase();
+          const replaceRange = modPrefix
+            ? new vscode.Range(document.positionAt(baseOffset + ctx.start), document.positionAt(baseOffset + ctx.end))
+            : undefined;
           const items: vscode.CompletionItem[] = [];
           const seen = new Set<string>();
-          const pushItem = (label: string, kind: vscode.CompletionItemKind, detail?: string, doc?: string, sortText?: string): void => {
-            if (seen.has(label) || items.length >= MAX_MARKUP_COMPLETIONS) return;
-            if (prefix && !label.toLowerCase().includes(prefix)) return;
-            seen.add(label);
-            const item = new vscode.CompletionItem(label, kind);
+          const pushItem = (label: string, kind: vscode.CompletionItemKind, detail?: string, doc?: string, sortText?: string, applyModPrefix = false): void => {
+            const fullLabel = applyModPrefix && modPrefix ? `${modPrefix}${label}` : label;
+            if (seen.has(fullLabel) || items.length >= MAX_MARKUP_COMPLETIONS) return;
+            if (filterPrefix && !label.toLowerCase().includes(filterPrefix)) return;
+            seen.add(fullLabel);
+            const item = new vscode.CompletionItem(fullLabel, kind);
+            if (replaceRange && applyModPrefix && modPrefix) item.range = replaceRange;
             if (detail) item.detail = detail;
             if (doc) item.documentation = new vscode.MarkdownString(doc);
             if (sortText) item.sortText = sortText;
@@ -919,6 +970,16 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
               expanded.add(ui.extends);
               queue.push(ui.extends);
             }
+          }
+
+          if (modPrefix) {
+            for (const u of STARFALL_UTILITIES) {
+              pushItem(u.token, vscode.CompletionItemKind.Value, u.category, `\`${u.css}\``, `0_${u.token}`, true);
+            }
+            for (const m of STARFALL_MODIFIERS) {
+              pushItem(m.prefix, vscode.CompletionItemKind.Keyword, `@layer ${m.layer}`, m.description, `1_${m.prefix}`, true);
+            }
+            return new vscode.CompletionList(items, items.length >= MAX_MARKUP_COMPLETIONS);
           }
 
           if (prefix.startsWith('@')) {

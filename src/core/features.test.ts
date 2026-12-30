@@ -266,4 +266,102 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     formatCss(`.a { ${'a:b '.repeat(3000)} }`);
     expect(performance.now() - t3).toBeLessThan(200);
   });
+
+  it('detects dead code and expanded lint issues without false warnings', () => {
+    const css = `
+:root { --w: 20px; }
+@keyframes used-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dead-spin { to { transform: rotate(360deg); } }
+@medai (width >= 40rem) { .r { color: #12345; } }
+.card:hovr {
+  animation: typo-kf 300ms ease, used-fade 150ms linear;
+  width: calc(var(--w)+10px);
+  color: #ccc;
+  background: #fff;
+}
+.noop-static {
+  position: static;
+  z-index: 10;
+  top: 4px;
+}
+.noop-inline {
+  display: inline;
+  width: 100px;
+  gap: 8px;
+}
+.noop-ellipsis {
+  text-overflow: ellipsis;
+}
+.ok-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--missing-tok);
+  border-color: var(--has-fallback, #000);
+  outline-color: var(--sf-color-primary);
+}
+`;
+    const doc = openDoc('file:///lint.css', css);
+    const index = new Index();
+    index.set(doc.info);
+
+    // 1. Nested-paren calc-spacing detection + quick fix
+    const comp = compileErrors(doc.ast, doc.src);
+    expect(comp.some((e) => e.code === 'calc-spacing')).toBe(true);
+    const calcOff = css.indexOf('calc(var(--w)+10px)') + 2;
+    const calcFix = codeActions(doc, { start: calcOff, end: calcOff }, []).find((a) => a.title.includes('calc()'));
+    expect(calcFix?.edits[0].newText).toBe('calc(var(--w) + 10px)');
+
+    // 2. Semantic + dead-code diagnostics
+    const probs = checkDoc(doc.ast, doc.src, doc.comments, index, {
+      workspaceIndexed: true,
+      isSymbolUsed: (_kind, name) => name === 'used-fade',
+    });
+
+    // Unused @keyframes (`dead-spin` flagged with unnecessary=true, `used-fade` not flagged) + quick fix
+    const unused = probs.filter((p) => p.code === 'unused-symbol');
+    expect(unused).toHaveLength(1);
+    expect(unused[0].message).toContain('dead-spin');
+    expect(unused[0].unnecessary).toBe(true);
+    const rmUnused = codeActions(doc, { start: unused[0].start, end: unused[0].end }, probs).find((a) => a.title.includes('Remove unused @keyframes'));
+    expect(rmUnused?.edits[0].newText).toBe('');
+
+    // Unknown at-rule (`@medai` -> `@media`) + quick fix
+    const badAt = probs.find((p) => p.code === 'unknown-at-rule');
+    expect(badAt?.suggestion).toBe('@media');
+    const atFix = codeActions(doc, { start: badAt!.start, end: badAt!.end }, probs).find((a) => a.title.includes('@media'));
+    expect(atFix?.edits[0].newText).toBe('@media');
+
+    // Unknown pseudo (`:hovr` -> `:hover`) + quick fix
+    const badPseudo = probs.find((p) => p.code === 'unknown-pseudo');
+    expect(badPseudo?.suggestion).toBe(':hover');
+    const pseudoFix = codeActions(doc, { start: badPseudo!.start, end: badPseudo!.end }, probs).find((a) => a.title.includes(':hover'));
+    expect(pseudoFix?.edits[0].newText).toBe(':hover');
+
+    // Invalid hex color (`#12345`)
+    expect(probs.some((p) => p.code === 'invalid-hex-color' && p.message.includes('#12345'))).toBe(true);
+
+    // `animation:` shorthand catches `typo-kf` without flagging `used-fade` or keywords/durations
+    const badKf = probs.filter((p) => p.code === 'unknown-keyframe');
+    expect(badKf).toHaveLength(1);
+    expect(badKf[0].message).toContain('typo-kf');
+
+    // `low-contrast` catches `color: #ccc` + `background: #fff` shorthand
+    expect(probs.some((p) => p.code === 'low-contrast')).toBe(true);
+
+    // `ineffective-property` catches static z-index/top, inline width/gap, and ellipsis without overflow (not `.ok-ellipsis`) + quick fix
+    const ineff = probs.filter((p) => p.code === 'ineffective-property');
+    expect(ineff.length).toBe(5);
+    const rmIneff = codeActions(doc, { start: ineff[0].start, end: ineff[0].end }, probs).find((a) => a.title.includes('Remove ineffective'));
+    expect(rmIneff?.edits[0].newText).toBe('');
+
+    // `unknown-custom-property` flags `--missing-tok`, skips `--has-fallback` and `--sf-color-primary`
+    const unkVar = probs.filter((p) => p.code === 'unknown-custom-property');
+    expect(unkVar).toHaveLength(1);
+    expect(unkVar[0].message).toContain('--missing-tok');
+
+    // `fixAllEdits` includes both `calc-spacing` and unnecessary `ineffective-property` fixes
+    const allFixes = fixAllEdits(doc, probs);
+    expect(allFixes.some((e) => e.newText === 'calc(var(--w) + 10px)')).toBe(true);
+    expect(allFixes.some((e) => e.newText === '')).toBe(true);
+  });
 });
