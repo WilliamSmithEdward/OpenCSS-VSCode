@@ -24,7 +24,7 @@ import {
 import { resolveNestedSelector } from './core/specificity';
 import {
   explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens,
-  STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
+  splitDataSfModifierPrefix, STARFALL_MODIFIERS, STARFALL_UI_MAP, STARFALL_UI_TEMPLATES, STARFALL_UTILITIES,
 } from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
 import type { ToolsController } from './tools';
@@ -923,18 +923,25 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     {
       provideCompletionItems(document, position) {
         if (!vscode.workspace.getConfiguration('opencss', document.uri).get<boolean>('markupIntegration', true)) return [];
-        const { ctx } = markupWindowAt(document, position);
+        const { ctx, baseOffset } = markupWindowAt(document, position);
         if (!ctx) return [];
         workspace.flush();
         const prefix = ctx.token.toLowerCase();
         if (ctx.kind === 'starfall') {
+          const { modPrefix, rest } = splitDataSfModifierPrefix(ctx.token);
+          const filterPrefix = (modPrefix ? rest : ctx.token).toLowerCase();
+          const replaceRange = modPrefix
+            ? new vscode.Range(document.positionAt(baseOffset + ctx.start), document.positionAt(baseOffset + ctx.end))
+            : undefined;
           const items: vscode.CompletionItem[] = [];
           const seen = new Set<string>();
-          const pushItem = (label: string, kind: vscode.CompletionItemKind, detail?: string, doc?: string, sortText?: string): void => {
-            if (seen.has(label) || items.length >= MAX_MARKUP_COMPLETIONS) return;
-            if (prefix && !label.toLowerCase().includes(prefix)) return;
-            seen.add(label);
-            const item = new vscode.CompletionItem(label, kind);
+          const pushItem = (label: string, kind: vscode.CompletionItemKind, detail?: string, doc?: string, sortText?: string, applyModPrefix = false): void => {
+            const fullLabel = applyModPrefix && modPrefix ? `${modPrefix}${label}` : label;
+            if (seen.has(fullLabel) || items.length >= MAX_MARKUP_COMPLETIONS) return;
+            if (filterPrefix && !label.toLowerCase().includes(filterPrefix)) return;
+            seen.add(fullLabel);
+            const item = new vscode.CompletionItem(fullLabel, kind);
+            if (replaceRange && applyModPrefix && modPrefix) item.range = replaceRange;
             if (detail) item.detail = detail;
             if (doc) item.documentation = new vscode.MarkdownString(doc);
             if (sortText) item.sortText = sortText;
@@ -963,6 +970,16 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
               expanded.add(ui.extends);
               queue.push(ui.extends);
             }
+          }
+
+          if (modPrefix) {
+            for (const u of STARFALL_UTILITIES) {
+              pushItem(u.token, vscode.CompletionItemKind.Value, u.category, `\`${u.css}\``, `0_${u.token}`, true);
+            }
+            for (const m of STARFALL_MODIFIERS) {
+              pushItem(m.prefix, vscode.CompletionItemKind.Keyword, `@layer ${m.layer}`, m.description, `1_${m.prefix}`, true);
+            }
+            return new vscode.CompletionList(items, items.length >= MAX_MARKUP_COMPLETIONS);
           }
 
           if (prefix.startsWith('@')) {

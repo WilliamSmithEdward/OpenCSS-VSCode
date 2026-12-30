@@ -9,7 +9,8 @@ All notable changes to OpenCSS will be documented in this file.
   - Added Bloom-filter-backed workspace dead-code detection (`unused-symbol` with `DiagnosticTag.Unnecessary` and 1-click removal quick fix for unreferenced `@keyframes`, `@mixin`, `@function`, and Starfall `@macro`; plus opt-in `unused-custom-property`).
   - Added `broken-import` diagnostics for missing relative `@import` / `@use` / `@forward` / `composes` targets.
   - Added `invalid-hex-color`, `unknown-at-rule` (with quick fix), `unknown-pseudo` (with quick fix), and `unknown-custom-property` (no-fallback `var(--*)` when workspace is indexed).
-  - Fixed `unknown-keyframe` to check `animation:` shorthand (not just `animation-name`), extended `low-contrast` to single-color `background:` shorthand and `$token` colors, upgraded `calc-spacing` + its quick fix to support nested parentheses (`calc(var(--w)+10px)`), and added `opencss.starfall.strict` + 1-based column ranges to `starfall check --json`.
+  - Fixed `unknown-keyframe` to check `animation:` shorthand (not just `animation-name`), extended `low-contrast` to single-color `background:` shorthand and `$token` colors, upgraded `calc-spacing` + its quick fix and `Fix All` to support nested parentheses (`calc(var(--w)+10px)`) and unnecessary ineffective properties, and added `opencss.starfall.strict` + 1-based column ranges to `starfall check --json`.
+- **StarfallCSS DX polish**: Enabled `data-sf` utility completions after stacked modifier/`!` prefixes (`hover:li`, `@md:pa`, `!pad`) and `@` modifiers alongside `@slot`s, enriched `data-sf` workspace `@template` hovers with inherited variants/slots/`@vars`, added Hex/RGB/OKLCH color previews to `$var:#hex` and `[prop:#hex]` hovers, and added compiled `@layer`/`@scope` hover previews on `.sf.css` `@slot` and `@variant` declarations.
 
 ## 1.1.4
 

@@ -6,7 +6,7 @@ import { dialectForPath } from './lexer';
 import { markupContextAt } from './markup';
 import { documentLinks } from './ranges';
 import { openDoc, Service } from './service';
-import { explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens } from './starfall';
+import { explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens, splitDataSfModifierPrefix } from './starfall';
 import { parseStarfallCheckOutput } from './tools';
 
 const SAMPLE_SF = `// StarfallCSS sample template
@@ -430,5 +430,20 @@ describe('StarfallCSS integration', () => {
 
     const phpCls = `$opts = ['class' => 'hero-banner'];`;
     expect(markupContextAt(phpCls, phpCls.indexOf('hero-banner') + 2)).toMatchObject({ kind: 'class', token: 'hero-banner' });
+
+    // QoL: stacked modifier prefix splitting, rich @template hover in data-sf, color conversion in $var/[prop], and .sf.css @slot/@variant compiled layer hovers
+    expect(splitDataSfModifierPrefix('@md:hover:!pad')).toEqual({ modPrefix: '@md:hover:!', rest: 'pad' });
+    expect(splitDataSfModifierPrefix('!pa')).toEqual({ modPrefix: '!', rest: 'pa' });
+    expect(splitDataSfModifierPrefix('pad:4')).toEqual({ modPrefix: '', rest: 'pad:4' });
+
+    const qolTokens = parseDataSfTokens('deck | $tint:#10b981 | [background:#0d1426]', 0);
+    const qolExplained = qolTokens.map((t) => explainDataSfToken(t, index));
+    expect(qolExplained[0].detail).toContain('Slots: `@header`, `@footer`');
+    expect(qolExplained[1].detail).toContain('OKLCH');
+    expect(qolExplained[2].detail).toContain('OKLCH');
+
+    const slotHover = service.hover(doc, v18Src.indexOf('@slot header') + 7);
+    expect(slotHover?.markdown).toContain('@layer sf.slots');
+    expect(slotHover?.markdown).toContain('@scope ([data-sf~="deck"])');
   });
 });

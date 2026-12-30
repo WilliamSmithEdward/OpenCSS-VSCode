@@ -466,6 +466,29 @@ export class Service {
               };
             }
           }
+          if (leaf.name === 'slot' && tok.text !== 'required') {
+            const slotName = tok.text.startsWith('@') ? tok.text.slice(1) : tok.text;
+            const ownerTpl = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule' && (n.name === 'template' || n.name === 'abstract'));
+            const tplName = ownerTpl ? /^(?:(?:template|blueprint|abstract)\s+)*([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(ownerTpl.prelude)?.[1] : undefined;
+            const scopeLine = tplName
+              ? `@scope ([data-sf~="${tplName}"]) to ([data-sf~="${tplName}"]) { [data-sf~="@${slotName}"] { ... } }`
+              : `[data-sf~="@${slotName}"] { ... }`;
+            return {
+              markdown: `\`\`\`css\n@layer sf.slots {\n  ${scopeLine}\n}\n\`\`\`\n\nDonut-scoped StarfallCSS slot (\`data-sf="@${slotName}"\`).`,
+              span: { start: tok.start, end: tok.end },
+            };
+          }
+          if (leaf.name === 'variant') {
+            const ownerTpl = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule' && (n.name === 'template' || n.name === 'abstract'));
+            const tplName = ownerTpl ? /^(?:(?:template|blueprint|abstract)\s+)*([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(ownerTpl.prelude)?.[1] : undefined;
+            const sel = tplName
+              ? `[data-sf~="${tplName}"][data-sf~="${tok.text}"]`
+              : `[data-sf~="${tok.text}"]`;
+            return {
+              markdown: `\`\`\`css\n@layer sf.variants {\n  ${sel} { ... }\n}\n\`\`\`\n\nScoped StarfallCSS variant.`,
+              span: { start: tok.start, end: tok.end },
+            };
+          }
         }
         if (leaf.name === 'layer') {
           const defs = this.index.find('layer', tok.text);

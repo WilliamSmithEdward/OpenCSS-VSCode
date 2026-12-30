@@ -4,6 +4,7 @@
  * built-in `@import "starfall:ui";` primitives, canonical `data-sf` utilities/modifiers,
  * 8-tier `@layer` cascade resolution, and WCAG 2.1 AA contrast checks.
  */
+import { formatHex, formatOklch, formatRgb, parseColor } from './color';
 import type { Index } from './index';
 
 export interface StarfallDirectiveInfo {
@@ -630,6 +631,35 @@ export function parseDataSfTokens(attrValue: string, baseOffset = 0): DataSfToke
   return out;
 }
 
+const MOD_PREFIX_RE = /^(@(?:sm|md|lg|xl|2xl|cq-xs|cq-sm|cq-md|cq-lg|cq-xl|dark|light|rtl|ltr|motion-safe|motion-reduce|forced-colors|contrast-more|contrast-less|print|lang\([^)]+\)|[a-zA-Z_-][a-zA-Z0-9_-]*\/(?:xs|sm|md|lg|xl))|cq-(?:xs|sm|md|lg|xl)|rtl|ltr|(?:not-|group-|peer-)?(?:hover|focus|focus-within|active|disabled|busy|loading|open|closed|selected|pressed|checked|current|invalid|has-checked|has-focus|has-invalid|has-open|first|last|odd|even|empty|placeholder)):(.*)$/;
+
+/** Splits leading `!` and stacked StarfallCSS modifier prefixes (e.g. `@md:hover:!`) from the trailing token stem. */
+export function splitDataSfModifierPrefix(raw: string): { modPrefix: string; rest: string } {
+  let rest = raw;
+  let modPrefix = '';
+  if (rest.startsWith('!')) {
+    modPrefix += '!';
+    rest = rest.slice(1);
+  }
+  while (!rest.startsWith('[') && !rest.startsWith('$')) {
+    const m = MOD_PREFIX_RE.exec(rest);
+    if (!m) break;
+    modPrefix += `${m[1]}:`;
+    rest = m[2];
+    if (rest.startsWith('!')) {
+      modPrefix += '!';
+      rest = rest.slice(1);
+    }
+  }
+  return { modPrefix, rest };
+}
+
+function formatColorSuffix(val: string): string {
+  const c = parseColor(val.trim());
+  if (!c) return '';
+  return ` · **Hex** \`${formatHex(c)}\` · **RGB** \`${formatRgb(c)}\` · **OKLCH** \`${formatOklch(c)}\``;
+}
+
 /** Explains a single parsed `data-sf` token with its exact StarfallCSS `@layer` tier and CSS/template details. */
 export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedStarfallToken {
   const modNote = tok.modifiers.length > 0 ? ` (${tok.modifiers.join(':')})` : '';
@@ -641,16 +671,18 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
     return {
       token: tok.raw,
       layer: 'sf.tokens',
-      detail: `Inline reactive variable: \`--sf-${name}: ${val};\``,
+      detail: `Inline reactive variable: \`--sf-${name}: ${val};\`${formatColorSuffix(val)}`,
     };
   }
 
   if (tok.isArbitrary) {
     const inner = expandArbitraryCss(tok.base.slice(1, -1));
+    const colon = inner.indexOf(':');
+    const colorNote = colon > 0 ? formatColorSuffix(inner.slice(colon + 1)) : '';
     return {
       token: tok.raw,
       layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
-      detail: `Arbitrary declaration: \`${inner};\`${modNote}`,
+      detail: `Arbitrary declaration: \`${inner};\`${modNote}${colorNote}`,
     };
   }
 
@@ -675,14 +707,33 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
     return { token: tok.raw, layer: 'sf.slots', detail: `Donut-scoped slot \`@slot ${slotName}\`` };
   }
 
-  // 1. Workspace `@template`
+  // 1. Workspace `@template` (with inherited variants, slots, and reactive `@vars`)
   const wsTpl = index.find('sf-template', tok.base)[0];
   if (wsTpl) {
     const ext = wsTpl.syntax ? ` extends ${wsTpl.syntax}` : '';
+    const lineage = new Set<string>([tok.base]);
+    const queue = [tok.base];
+    for (let hop = 0; hop < 6 && queue.length > 0; hop++) {
+      const cur = queue.shift()!;
+      const t = index.find('sf-template', cur)[0];
+      if (t?.syntax) {
+        for (const p of t.syntax.split(',').map((s) => s.trim()).filter(Boolean)) {
+          if (!lineage.has(p)) { lineage.add(p); queue.push(p); }
+        }
+      }
+    }
+    const variants = [...new Set(index.allOfKind('sf-variant').filter((v) => v.context && [...lineage].some((n) => v.context === n || v.context!.startsWith(`${n} (`))).map((v) => v.name))];
+    const slots = [...new Set(index.allOfKind('sf-slot').filter((s) => s.context && lineage.has(s.context)).map((s) => `@${s.name}`))];
+    const vars = [...new Set(index.allOfKind('scss-var').filter((v) => v.context && [...lineage].some((n) => v.context!.includes(`@template ${n}`))).map((v) => v.name))];
+    const extras: string[] = [];
+    if (variants.length > 0) extras.push(`Variants: ${variants.slice(0, 8).map((v) => `\`${v}\``).join(', ')}`);
+    if (slots.length > 0) extras.push(`Slots: ${slots.slice(0, 8).map((s) => `\`${s}\``).join(', ')}`);
+    if (vars.length > 0) extras.push(`Vars: ${vars.slice(0, 8).map((v) => `\`${v}\``).join(', ')}`);
+    const suffix = extras.length > 0 ? ` (${extras.join(' · ')})` : '';
     return {
       token: tok.raw,
       layer: 'sf.templates',
-      detail: `Workspace \`@template ${tok.base}${wsTpl.params ?? ''}${ext}\``,
+      detail: `Workspace \`@template ${tok.base}${wsTpl.params ?? ''}${ext}\`${suffix}`,
     };
   }
 

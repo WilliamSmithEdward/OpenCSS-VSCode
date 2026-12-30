@@ -358,5 +358,10 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const unkVar = probs.filter((p) => p.code === 'unknown-custom-property');
     expect(unkVar).toHaveLength(1);
     expect(unkVar[0].message).toContain('--missing-tok');
+
+    // `fixAllEdits` includes both `calc-spacing` and unnecessary `ineffective-property` fixes
+    const allFixes = fixAllEdits(doc, probs);
+    expect(allFixes.some((e) => e.newText === 'calc(var(--w) + 10px)')).toBe(true);
+    expect(allFixes.some((e) => e.newText === '')).toBe(true);
   });
 });

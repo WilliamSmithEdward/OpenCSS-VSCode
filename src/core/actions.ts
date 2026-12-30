@@ -210,8 +210,43 @@ export function fixAllEdits(doc: Doc, problems: readonly Problem[]): TextEdit[] 
       if (Object.hasOwn(DEPRECATED_REPLACEMENTS, prop)) {
         edits.push({ span: { start: p.start, end: p.end }, newText: DEPRECATED_REPLACEMENTS[prop] });
       }
+    } else if (p.code === 'ineffective-property' && p.unnecessary) {
+      const nodes = pathAt(doc.ast, p.start);
+      const decl = nodes.find((n): n is Declaration => n.kind === 'Declaration');
+      if (decl) {
+        const ls = doc.src.lastIndexOf('\n', decl.start - 1) + 1;
+        const end = doc.src[decl.end] === '\r' && doc.src[decl.end + 1] === '\n' ? decl.end + 2 : doc.src[decl.end] === '\n' ? decl.end + 1 : decl.end;
+        edits.push({ span: { start: ls, end }, newText: '' });
+      }
     }
   }
+  // Also auto-fix `calc()` spacing violations across the document
+  walk(doc.ast, (node) => {
+    if (node.kind !== 'Declaration' || !node.value || node.value.length > 16_384 || !/calc\(/i.test(node.value)) return;
+    const calcHeadRe = /\bcalc\(/gi;
+    let cm: RegExpExecArray | null;
+    while ((cm = calcHeadRe.exec(node.value)) !== null) {
+      const openIdx = cm.index + cm[0].length - 1;
+      let depth = 0;
+      let closeIdx = -1;
+      for (let k = openIdx; k < node.value.length; k++) {
+        if (node.value[k] === '(') depth++;
+        else if (node.value[k] === ')') {
+          depth--;
+          if (depth === 0) { closeIdx = k; break; }
+        }
+      }
+      if (closeIdx < 0) continue;
+      const rawCalc = node.value.slice(cm.index, closeIdx + 1);
+      const fixed = fixCalcSpacing(rawCalc);
+      if (fixed) {
+        edits.push({
+          span: { start: node.valueSpan.start + cm.index, end: node.valueSpan.start + closeIdx + 1 },
+          newText: fixed,
+        });
+      }
+    }
+  });
   // Remove any overlapping spans
   edits.sort((a, b) => a.span.start - b.span.start);
   const clean: TextEdit[] = [];
