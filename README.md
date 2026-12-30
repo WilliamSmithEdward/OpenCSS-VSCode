@@ -90,6 +90,23 @@ Verified across **50 major open-source CSS, SCSS, Less, PostCSS, and Tailwind re
 
 \*Excludes 12 intentionally invalid syntax-error test fixtures in `less.js` and `postcss-plugins`.
 
+## Built-in MCP Server (AI Agents)
+
+OpenCSS bundles a zero-dependency **Model Context Protocol (MCP)** server (`2025-06-18` / `2025-03-26` / `2024-11-05`) registered automatically with VS Code via `vscode.lm.registerMcpServerDefinitionProvider` (`opencss.mcpServer`, toggleable via `opencss.mcp.enable`). It launches using VS Code's built-in Node runtime over stdio with strict workspace-root path confinement and zero open ports.
+
+- **8 Read-Only MCP Tools (`readOnlyHint: true`, structured output):**
+  - `opencss_lint`: Lint CSS, SCSS, Less, PostCSS, `.sf.css`, or HTML/JSX/Twig/PHP StarfallCSS markup.
+  - `opencss_dead_code`: Workspace-wide audit for unused `@keyframes`, `@mixin`, `@function`, `%placeholder`, `@macro`, empty rulesets, ineffective no-op properties, and broken relative imports.
+  - `opencss_lookup_symbol`: Search design tokens (`--*` with resolved `var()` chains), classes, IDs, and StarfallCSS `@template`/`@interface`/`@macro`/`@slot`/`@variant` schemas.
+  - `opencss_check_contrast`: Exact WCAG 2.1 contrast ratio, AA/AAA ratings, and CSS Color 4 conversions (supports `--token` and `$color.*` lookup).
+  - `opencss_explain_specificity`: Selectors Level 4 `(a, b, c)` calculation and cascade ranking.
+  - `opencss_explain_starfall`: Full 8-tier `@layer` breakdown, resolved `@theme` colors, and WCAG checks for `data-sf` / `sf()` attributes.
+  - `opencss_find_references`: Workspace-wide CSS/SCSS/StarfallCSS reference search.
+  - `opencss_format`: Token-verified CSS/SCSS/Less/`.sf.css` formatter with optional concentric/alphabetical property sorting.
+- **3 MCP Resources:** `opencss://workspace/summary`, `opencss://workspace/tokens`, `opencss://workspace/starfall-schema`.
+- **3 MCP Prompts:** `audit-css-dead-code`, `audit-wcag-contrast`, `inspect-starfall-design-system`.
+- Run **OpenCSS: Copy MCP Server Configuration** (or click it in the Launchpad) to use the same bundled MCP server from external MCP clients.
+
 ## Developing
 
 ```bash

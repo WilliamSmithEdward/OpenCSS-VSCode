@@ -4,6 +4,7 @@ All notable changes to OpenCSS will be documented in this file.
 
 ## 1.2.0
 
+- **Built-in Model Context Protocol (MCP) Server**: Exposes a zero-dependency stdio MCP server (`2025-06-18` / `2025-03-26` / `2024-11-05`) natively to VS Code (`vscode.lm.registerMcpServerDefinitionProvider`, `opencss.mcp.enable`) with 8 read-only tools (`opencss_lint`, `opencss_dead_code`, `opencss_lookup_symbol`, `opencss_check_contrast`, `opencss_explain_specificity`, `opencss_explain_starfall`, `opencss_find_references`, `opencss_format`), 3 workspace resources (`summary`, `tokens`, `starfall-schema`), 3 workflow prompts, strict workspace-root confinement, and an **OpenCSS: Copy MCP Server Configuration** command for external AI agents.
 - **Expanded dead-code detection & linting**:
   - Added conservative same-rule `ineffective-property` checks (`position: static` + `z-index`/offsets, `display: inline` + width/height/vertical margins, `display: block|inline` + flex/grid properties, `text-overflow: ellipsis` without `overflow`) with 1-click removal quick fixes.
   - Added Bloom-filter-backed workspace dead-code detection (`unused-symbol` with `DiagnosticTag.Unnecessary` and 1-click removal quick fix for unreferenced `@keyframes`, SCSS `@mixin`/`@function`/`%placeholder`, and Starfall `@macro`; plus opt-in `unused-custom-property`).

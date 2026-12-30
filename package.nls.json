@@ -21,6 +21,7 @@
   "commands.analyseWorkspace.title": "Analyse Workspace (Stylelint)",
   "commands.starfallExplain.title": "StarfallCSS: Explain data-sf Attribute",
   "commands.starfallCheck.title": "StarfallCSS: Check Workspace",
+  "commands.copyMcpConfig.title": "Copy MCP Server Configuration",
   "commands.copySelector.title": "Copy Resolved Selector",
   "commands.showDependencies.title": "Show Dependencies",
   "commands.showDependants.title": "Show Dependants",
@@ -59,5 +60,6 @@
   "configuration.Tools.lightningcssCommand.description": "Custom Lightning CSS command override (trusted workspaces only).",
   "configuration.Tools.starfallCheck.description": "When to run the project's StarfallCSS CLI check (`starfall check`).",
   "configuration.Tools.starfallCommand.description": "Custom StarfallCSS CLI command override (trusted workspaces only).",
-  "configuration.Tools.starfallStrict.description": "Pass `--strict` to `starfall check --json` to include same-scope conflicts, WCAG `@theme` audits, and interactive a11y checks."
+  "configuration.Tools.starfallStrict.description": "Pass `--strict` to `starfall check --json` to include same-scope conflicts, WCAG `@theme` audits, and interactive a11y checks.",
+  "configuration.Tools.mcpEnable.description": "Expose OpenCSS's built-in zero-dependency Model Context Protocol (MCP) server to VS Code AI agents (tools, resources, and prompts)."
 }

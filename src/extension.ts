@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { registerLaunchpad } from './launchpad';
+import { registerMcp } from './mcp';
 import { registerMove } from './move';
 import { registerPaste } from './paste';
 import { registerProviders, registerTodos } from './providers';
@@ -33,6 +34,7 @@ export function activate(context: vscode.ExtensionContext): OpenCssApi {
     ...paste.disposables,
     ...registerTokenExplorer(workspace),
     ...registerLaunchpad(workspace),
+    ...registerMcp(context, log),
     ...settings.disposables,
     ...registerMove(workspace),
     vscode.commands.registerCommand('opencss.reindex', () => workspace.scan()),
