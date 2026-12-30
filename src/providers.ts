@@ -795,6 +795,10 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
         problems: cfg.get<boolean>('diagnostics.problems', true),
         severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+        workspaceIndexed: workspace.indexed,
+        isSymbolUsed: workspace.indexed
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
+          : undefined,
       });
       const actions = codeActions(
         doc,

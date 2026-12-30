@@ -317,11 +317,13 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
       isSymbolUsed: (_kind, name) => name === 'used-fade',
     });
 
-    // Unused @keyframes (`dead-spin` flagged with unnecessary=true, `used-fade` not flagged)
+    // Unused @keyframes (`dead-spin` flagged with unnecessary=true, `used-fade` not flagged) + quick fix
     const unused = probs.filter((p) => p.code === 'unused-symbol');
     expect(unused).toHaveLength(1);
     expect(unused[0].message).toContain('dead-spin');
     expect(unused[0].unnecessary).toBe(true);
+    const rmUnused = codeActions(doc, { start: unused[0].start, end: unused[0].end }, probs).find((a) => a.title.includes('Remove unused @keyframes'));
+    expect(rmUnused?.edits[0].newText).toBe('');
 
     // Unknown at-rule (`@medai` -> `@media`) + quick fix
     const badAt = probs.find((p) => p.code === 'unknown-at-rule');
@@ -346,9 +348,11 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     // `low-contrast` catches `color: #ccc` + `background: #fff` shorthand
     expect(probs.some((p) => p.code === 'low-contrast')).toBe(true);
 
-    // `ineffective-property` catches static z-index/top, inline width/gap, and ellipsis without overflow (not `.ok-ellipsis`)
+    // `ineffective-property` catches static z-index/top, inline width/gap, and ellipsis without overflow (not `.ok-ellipsis`) + quick fix
     const ineff = probs.filter((p) => p.code === 'ineffective-property');
     expect(ineff.length).toBe(5);
+    const rmIneff = codeActions(doc, { start: ineff[0].start, end: ineff[0].end }, probs).find((a) => a.title.includes('Remove ineffective'));
+    expect(rmIneff?.edits[0].newText).toBe('');
 
     // `unknown-custom-property` flags `--missing-tok`, skips `--has-fallback` and `--sf-color-primary`
     const unkVar = probs.filter((p) => p.code === 'unknown-custom-property');

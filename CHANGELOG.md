@@ -2,11 +2,11 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
-## Unreleased
+## 1.2.0
 
 - **Expanded dead-code detection & linting**:
-  - Added conservative same-rule `ineffective-property` checks (`position: static` + `z-index`/offsets, `display: inline` + width/height/vertical margins, `display: block|inline` + flex/grid properties, `text-overflow: ellipsis` without `overflow`).
-  - Added Bloom-filter-backed workspace dead-code detection (`unused-symbol` with `DiagnosticTag.Unnecessary` for unreferenced `@keyframes`, `@mixin`, `@function`, and Starfall `@macro`; plus opt-in `unused-custom-property`).
+  - Added conservative same-rule `ineffective-property` checks (`position: static` + `z-index`/offsets, `display: inline` + width/height/vertical margins, `display: block|inline` + flex/grid properties, `text-overflow: ellipsis` without `overflow`) with 1-click removal quick fixes.
+  - Added Bloom-filter-backed workspace dead-code detection (`unused-symbol` with `DiagnosticTag.Unnecessary` and 1-click removal quick fix for unreferenced `@keyframes`, `@mixin`, `@function`, and Starfall `@macro`; plus opt-in `unused-custom-property`).
   - Added `broken-import` diagnostics for missing relative `@import` / `@use` / `@forward` / `composes` targets.
   - Added `invalid-hex-color`, `unknown-at-rule` (with quick fix), `unknown-pseudo` (with quick fix), and `unknown-custom-property` (no-fallback `var(--*)` when workspace is indexed).
   - Fixed `unknown-keyframe` to check `animation:` shorthand (not just `animation-name`), extended `low-contrast` to single-color `background:` shorthand and `$token` colors, upgraded `calc-spacing` + its quick fix to support nested parentheses (`calc(var(--w)+10px)`), and added `opencss.starfall.strict` + 1-based column ranges to `starfall check --json`.

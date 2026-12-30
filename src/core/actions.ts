@@ -262,14 +262,26 @@ export function codeActions(
         isPreferred: true,
         edits: [{ span: { start: p.start, end: p.end }, newText: '0' }],
       });
-    } else if (p.code === 'duplicate-property') {
+    } else if (p.code === 'duplicate-property' || (p.code === 'ineffective-property' && p.unnecessary)) {
       const nodes = pathAt(doc.ast, p.start);
       const decl = nodes.find((n): n is Declaration => n.kind === 'Declaration');
       if (decl) {
         const ls = doc.src.lastIndexOf('\n', decl.start - 1) + 1;
         const end = doc.src[decl.end] === '\r' && doc.src[decl.end + 1] === '\n' ? decl.end + 2 : doc.src[decl.end] === '\n' ? decl.end + 1 : decl.end;
         actions.push({
-          title: `Remove duplicate '${decl.property}'`,
+          title: p.code === 'duplicate-property' ? `Remove duplicate '${decl.property}'` : `Remove ineffective '${decl.property}'`,
+          kind: 'quickfix',
+          edits: [{ span: { start: ls, end }, newText: '' }],
+        });
+      }
+    } else if (p.code === 'unused-symbol') {
+      const nodes = pathAt(doc.ast, p.start);
+      const at = [...nodes].reverse().find((n): n is AtRule => n.kind === 'AtRule');
+      if (at) {
+        const ls = doc.src.lastIndexOf('\n', at.start - 1) + 1;
+        const end = doc.src[at.end] === '\r' && doc.src[at.end + 1] === '\n' ? at.end + 2 : doc.src[at.end] === '\n' ? at.end + 1 : at.end;
+        actions.push({
+          title: `Remove unused @${at.name}`,
           kind: 'quickfix',
           edits: [{ span: { start: ls, end }, newText: '' }],
         });
