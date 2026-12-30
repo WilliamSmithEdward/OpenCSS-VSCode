@@ -833,14 +833,18 @@ export function findDataSfContrastIssue(attrValue: string, attrValueStart: numbe
   return undefined;
 }
 
-const DATA_SF_DIAG_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const DATA_SF_DIAG_RE = /\bdata-sf\s*=\s*(?:\{\s*)?(?:"([^"]*)"|'([^']*)')/g;
 const DATA_SF_KEYED_DIAG_RE = /['"]data-sf['"]\s*(?::|=>)\s*(?:"([^"]*)"|'([^']*)')/g;
+const SF_CALL_DIAG_RE = /\bsf\s*\(\s*(?:"([^"]*)"|'([^']*)')/g;
 
-/** Finds all `bg:primary` + `text:white` WCAG 2.1 AA contrast issues across static `data-sf` attributes and Twig/PHP keyed `'data-sf'` entries. */
+/** Finds all `bg:primary` + `text:white` WCAG 2.1 AA contrast issues across `data-sf` attributes, JSX `data-sf={'...'}`, Twig/PHP keyed `'data-sf'` entries, and `sf('...')` calls. */
 export function findAllDataSfContrastIssues(src: string): { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] {
-  if (src.length > 2_000_000 || !src.includes('data-sf') || !src.includes('bg:primary')) return [];
+  if (src.length > 2_000_000 || !src.includes('bg:primary') || !src.includes('text:white')) return [];
   const out: { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] = [];
-  for (const re of [DATA_SF_DIAG_RE, DATA_SF_KEYED_DIAG_RE]) {
+  const regexes: RegExp[] = [];
+  if (src.includes('data-sf')) regexes.push(DATA_SF_DIAG_RE, DATA_SF_KEYED_DIAG_RE);
+  if (src.includes('sf(') || src.includes('sf (')) regexes.push(SF_CALL_DIAG_RE);
+  for (const re of regexes) {
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(src)) !== null) {

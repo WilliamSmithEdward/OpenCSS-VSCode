@@ -10,7 +10,7 @@ import { Index } from './core/index';
 import { dialectForPath } from './core/lexer';
 import { openDoc, Service, type Doc } from './core/service';
 import type { FileInfo } from './core/symbols';
-import { mayMention, wordFilter } from './core/words';
+import { countWordOccurrencesAtLeast, mayMention, wordFilter } from './core/words';
 
 const BATCH = 64;
 const WATCHER_BATCH = 16;
@@ -431,13 +431,7 @@ export class Workspace implements vscode.Disposable {
       if (mayMention(filter, word)) return true;
     }
     // Check if defining file mentions `name` at least twice (definition + usage)
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`, 'g');
-    let count = 0;
-    while (re.exec(defSrc) !== null) {
-      if (++count >= 2) return true;
-    }
-    return false;
+    return countWordOccurrencesAtLeast(defSrc, name, 2);
   }
 
   /** Returns all candidate docs whose Bloom filter may contain `word`. */

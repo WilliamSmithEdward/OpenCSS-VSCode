@@ -104,6 +104,15 @@ suite('OpenCSS VS Code integration', () => {
     }
   });
 
+  test('copies valid MCP server configuration JSON via opencss.copyMcpConfig', async () => {
+    await vscode.commands.executeCommand('opencss.copyMcpConfig');
+    const clip = await vscode.env.clipboard.readText();
+    const parsed = JSON.parse(clip) as { mcpServers: { opencss: { command: string; args: string[] } } };
+    assert.strictEqual(parsed.mcpServers.opencss.command, 'node');
+    assert.ok(parsed.mcpServers.opencss.args[0].endsWith('mcp-server.js'));
+    assert.ok(parsed.mcpServers.opencss.args.includes('--root'));
+  });
+
   test('has no unresolved %key% placeholders in package.json', () => {
     const root = join(__dirname, '../..');
     const pkg = readFileSync(join(root, 'package.json'), 'utf8');

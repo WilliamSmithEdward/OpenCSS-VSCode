@@ -26,13 +26,16 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.LogOut
       vscode.lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, {
         onDidChangeMcpServerDefinitions: didChange.event,
         provideMcpServerDefinitions(): vscode.McpServerDefinition[] {
-          const enabled = vscode.workspace.getConfiguration('opencss').get<boolean>('mcp.enable', true);
+          const cfg = vscode.workspace.getConfiguration('opencss');
+          const enabled = cfg.get<boolean>('mcp.enable', true);
           if (!enabled) return [];
           const roots = getWorkspaceRoots();
+          const excludes = cfg.get<string[]>('index.exclude', []);
           const env: Record<string, string> = {
             ELECTRON_RUN_AS_NODE: '1',
             OPENCSS_VERSION: extVersion,
             OPENCSS_WORKSPACE_ROOTS: JSON.stringify(roots),
+            ...(excludes.length > 0 ? { OPENCSS_INDEX_EXCLUDE: JSON.stringify(excludes) } : {}),
           };
           const def = new vscode.McpStdioServerDefinition(
             'OpenCSS',
@@ -52,7 +55,7 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.LogOut
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => didChange.fire()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('opencss.mcp.enable')) {
+        if (e.affectsConfiguration('opencss.mcp.enable') || e.affectsConfiguration('opencss.index.exclude')) {
           didChange.fire();
         }
       }),
@@ -62,7 +65,7 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.LogOut
 
   const copyConfigCmd = vscode.commands.registerCommand('opencss.copyMcpConfig', async () => {
     const roots = getWorkspaceRoots();
-    const args = roots.length > 0 ? [serverScript, '--root', roots[0]] : [serverScript];
+    const args = [serverScript, ...roots.flatMap((r) => ['--root', r])];
     const snippet = JSON.stringify(
       {
         mcpServers: {

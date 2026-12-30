@@ -364,8 +364,12 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(allFixes.some((e) => e.newText === 'calc(var(--w) + 10px)')).toBe(true);
     expect(allFixes.some((e) => e.newText === '')).toBe(true);
 
-    // Unused SCSS `%placeholder` detection
-    const scssPhDoc = openDoc('file:///ph.scss', '%dead-ph { color: red; }\n%live-ph { color: blue; }\n.a { @extend %live-ph; }', 'scss');
+    // Unused SCSS `%placeholder` detection (and no false positive inside `[href*="%af"]`)
+    const scssPhDoc = openDoc(
+      'file:///ph.scss',
+      `@layer utils {\n  %dead-ph { color: red; }\n}\n%live-ph { color: blue; }\n.a { @extend %live-ph; }\na[href*="%af"] { color: green; }\n`,
+      'scss',
+    );
     const phProbs = checkDoc(scssPhDoc.ast, scssPhDoc.src, scssPhDoc.comments, new Index(), {
       workspaceIndexed: true,
       isSymbolUsed: (_kind, name) => name === '%live-ph',
@@ -373,5 +377,35 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const unusedPh = phProbs.filter((p) => p.code === 'unused-symbol');
     expect(unusedPh).toHaveLength(1);
     expect(unusedPh[0].message).toContain('%dead-ph');
+    // Quick fix on nested %placeholder removes ONLY %dead-ph, NOT the enclosing @layer!
+    const phActions = codeActions(scssPhDoc, { start: unusedPh[0].start, end: unusedPh[0].end }, phProbs);
+    const rmPh = phActions.find((a) => a.title.includes('%dead-ph'));
+    expect(rmPh).toBeDefined();
+    expect(phActions.some((a) => a.title.includes('@layer'))).toBe(false);
+    const afterPhFix =
+      scssPhDoc.src.slice(0, rmPh!.edits[0].span.start) + rmPh!.edits[0].newText + scssPhDoc.src.slice(rmPh!.edits[0].span.end);
+    expect(afterPhFix).toContain('@layer utils');
+    expect(afterPhFix).not.toContain('%dead-ph');
+
+    // Nested empty ruleset quick fix & fixAll remove ONLY the inner `.child {}`, preserving `.parent`
+    const nestedEmptyDoc = openDoc('file:///nested.css', `.parent {\n  color: red;\n  .child {}\n}\n`);
+    const nestedProbs = checkDoc(nestedEmptyDoc.ast, nestedEmptyDoc.src, nestedEmptyDoc.comments, new Index());
+    const emptyProb = nestedProbs.find((p) => p.code === 'empty-ruleset');
+    expect(emptyProb).toBeDefined();
+    const rmEmpty = codeActions(nestedEmptyDoc, { start: emptyProb!.start, end: emptyProb!.end }, nestedProbs).find((a) => a.title.includes('Remove empty ruleset'));
+    const afterEmpty =
+      nestedEmptyDoc.src.slice(0, rmEmpty!.edits[0].span.start) + rmEmpty!.edits[0].newText + nestedEmptyDoc.src.slice(rmEmpty!.edits[0].span.end);
+    expect(afterEmpty).toContain('.parent');
+    expect(afterEmpty).toContain('color: red;');
+    expect(afterEmpty).not.toContain('.child');
+
+    // Single-line rule quick fix removes ONLY `z-index: 5;` without corrupting `.box { position: static; }`
+    const singleLineDoc = openDoc('file:///oneline.css', '.box { position: static; z-index: 5; }');
+    const singleProbs = checkDoc(singleLineDoc.ast, singleLineDoc.src, singleLineDoc.comments, new Index());
+    const singleIneff = singleProbs.find((p) => p.code === 'ineffective-property');
+    const rmSingle = codeActions(singleLineDoc, { start: singleIneff!.start, end: singleIneff!.end }, singleProbs).find((a) => a.title.includes('Remove ineffective'));
+    const afterSingle =
+      singleLineDoc.src.slice(0, rmSingle!.edits[0].span.start) + rmSingle!.edits[0].newText + singleLineDoc.src.slice(rmSingle!.edits[0].span.end);
+    expect(afterSingle).toBe('.box { position: static; }');
   });
 });

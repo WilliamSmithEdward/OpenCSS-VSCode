@@ -3,7 +3,7 @@
  * Drives OpenCSS's standalone stdio MCP server (`src/mcp-server.ts`) with zero `vscode` imports.
  */
 import { sortAllProperties, type SortOrder } from './actions';
-import { checkDoc, type Problem, type Severity } from './checks';
+import { checkDoc, DIAGNOSTIC_CODES, type Problem, type Severity } from './checks';
 import { contrastRatio, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
 import { formatCss } from './format';
@@ -14,7 +14,7 @@ import { compareSpecificity, computeSelectorSpecificity, formatSpecificity } fro
 import { explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens, STARFALL_UI_MAP } from './starfall';
 import type { CssSymbolKind } from './symbols';
 import { versionErrors, type BaselineTarget } from './versions';
-import { mayMention } from './words';
+import { findWordOccurrences, mayMention } from './words';
 
 export interface McpToolAnnotations {
   title: string;
@@ -56,9 +56,10 @@ export interface McpWorkspaceContext {
   readonly roots: readonly string[];
   readonly index: Index;
   readonly docs: ReadonlyMap<string, IndexedDocEntry>;
-  readWorkspaceFile(filePath: string): { path: string; relPath: string; content: string } | undefined;
+  readWorkspaceFile(filePath: string): { path: string; relPath: string; uri: string; content: string } | undefined;
   existsRelative(fromFilePath: string, importTarget: string): boolean;
   isSymbolUsed(name: string, defUri: string, defSrc: string): boolean;
+  markupFiles?(word: string): readonly { relPath: string; content: string }[];
 }
 
 const READ_ONLY_ANNOTATIONS = (title: string): McpToolAnnotations => ({
@@ -79,7 +80,7 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
       properties: {
         filePath: { type: 'string', description: 'Workspace-relative or absolute path inside the workspace.' },
         code: { type: 'string', description: 'Optional inline stylesheet or markup text to lint instead of reading from disk.' },
-        dialect: { type: 'string', enum: ['css', 'scss', 'less', 'postcss', 'starfall'], description: 'Stylesheet dialect when linting inline code.' },
+        dialect: { type: 'string', enum: ['css', 'scss', 'less', 'postcss', 'starfall', 'markup'], description: 'Stylesheet dialect (or "markup" for HTML/JSX/Twig/PHP StarfallCSS) when linting inline code.' },
         target: { type: 'string', enum: ['latest', 'newly-available', 'widely-available'], description: 'Baseline compatibility target (default: latest).' },
         checkUnused: { type: 'boolean', description: 'Include workspace unused-symbol checks (default: true).' },
       },
@@ -177,11 +178,12 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'opencss_find_references',
     description:
-      'Find all workspace stylesheet references to a CSS custom property (--*), class, ID, @keyframes, @layer, @container, SCSS variable/mixin/function/placeholder, or StarfallCSS @template/@interface/@macro/@slot/@variant.',
+      'Find all workspace stylesheet and markup (HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP) references to a CSS custom property (--*), class, ID, @keyframes, @layer, @container, SCSS variable/mixin/function/placeholder, or StarfallCSS @template/@interface/@macro/@slot/@variant/@block.',
     inputSchema: {
       type: 'object',
       properties: {
         symbol: { type: 'string', description: 'Symbol name to search for (e.g. "--brand-primary", ".card", "fade-in", "ui-card").' },
+        includeMarkup: { type: 'boolean', description: 'Also search workspace HTML/JSX/Vue/Svelte/Astro/Twig/PHP markup files for class, ID, custom-property, and Starfall template/slot/variant usages (default: true).' },
         limit: { type: 'number', description: 'Maximum references to return (default: 100, max: 500).' },
       },
       required: ['symbol'],
@@ -278,25 +280,49 @@ function resolveColorInput(raw: string, index: Index): {
   resolved: string;
   color: NonNullable<ReturnType<typeof parseColor>>;
 } | undefined {
-  const trimmed = raw.trim();
-  const direct = parseColor(trimmed);
-  if (direct) return { input: trimmed, resolved: trimmed, color: direct };
+  const input = raw.trim();
+  if (!input) return undefined;
+  let current = input;
+  const chain: string[] = [input];
+  const visited = new Set<string>([input]);
 
-  const varMatch = /^(?:var\(\s*)?(--[a-zA-Z0-9_-]+)\s*\)?$/.exec(trimmed);
-  if (varMatch) {
-    const res = index.resolveCustomProperty(varMatch[1]);
-    if (res.resolvedValue) {
-      const c = parseColor(res.resolvedValue);
-      if (c) return { input: trimmed, resolved: `${varMatch[1]} -> ${res.resolvedValue}`, color: c };
+  for (let hop = 0; hop < 4; hop++) {
+    const direct = parseColor(current);
+    if (direct) {
+      return {
+        input,
+        resolved: chain.length > 1 ? chain.join(' -> ') : current,
+        color: direct,
+      };
     }
-  }
 
-  if (trimmed.startsWith('$')) {
-    const sym = index.find('scss-var', trimmed)[0];
-    if (sym?.value) {
-      const c = parseColor(sym.value);
-      if (c) return { input: trimmed, resolved: `${trimmed} -> ${sym.value}`, color: c };
+    const varMatch = /^(?:var\(\s*)?(--[a-zA-Z0-9_-]+)\s*\)?$/.exec(current);
+    if (varMatch) {
+      const res = index.resolveCustomProperty(varMatch[1]);
+      if (res.resolvedValue && !visited.has(res.resolvedValue)) {
+        visited.add(res.resolvedValue);
+        chain.push(res.resolvedValue);
+        current = res.resolvedValue.trim();
+        continue;
+      }
+      break;
     }
+
+    if (current.startsWith('$')) {
+      const sym = index.find('scss-var', current)[0];
+      if (sym?.value) {
+        const next = sym.value.trim();
+        if (!visited.has(next)) {
+          visited.add(next);
+          chain.push(next);
+          current = next;
+          continue;
+        }
+      }
+      break;
+    }
+
+    break;
   }
 
   return undefined;
@@ -448,6 +474,7 @@ export function callMcpTool(
       let label: string;
       let absPath: string | undefined;
       let docUri = 'file:///inline.css';
+      let indexedDoc: Doc | undefined;
 
       if (inlineCode !== undefined) {
         src = inlineCode;
@@ -460,10 +487,12 @@ export function callMcpTool(
         src = loaded.content;
         label = loaded.relPath;
         absPath = loaded.path;
-        docUri = `file:///${loaded.path.replace(/\\/g, '/')}`;
+        docUri = loaded.uri;
+        const cached = ctx.docs.get(loaded.uri);
+        if (cached && cached.doc.src === src) indexedDoc = cached.doc;
       }
 
-      if (filePath && MARKUP_EXT_RE.test(filePath)) {
+      if (args.dialect === 'markup' || (filePath && MARKUP_EXT_RE.test(filePath))) {
         const issues = findAllDataSfContrastIssues(src);
         const diagnostics = issues.map((iss) => {
           const lc = lineColAt(src, iss.bgSpan.start);
@@ -481,6 +510,8 @@ export function callMcpTool(
             dialect: 'markup',
             errorCount: 0,
             warningCount: diagnostics.length,
+            totalDiagnostics: diagnostics.length,
+            truncated: false,
             diagnostics,
           },
         };
@@ -491,7 +522,7 @@ export function callMcpTool(
           ? args.dialect
           : dialectForPath(filePath || 'inline.css');
 
-      const doc = openDoc(docUri, src, dialect);
+      const doc = indexedDoc && indexedDoc.dialect === dialect ? indexedDoc : openDoc(docUri, src, dialect);
       const diagnostics = lintSingleDoc(doc, label, absPath, ctx, { target, checkUnused });
       const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
       const warningCount = diagnostics.filter((d) => d.severity === 'warning').length;
@@ -502,6 +533,7 @@ export function callMcpTool(
           errorCount,
           warningCount,
           totalDiagnostics: diagnostics.length,
+          truncated: diagnostics.length > 200,
           diagnostics: diagnostics.slice(0, 200),
         },
       };
@@ -511,24 +543,12 @@ export function callMcpTool(
       const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
       const includeCustomProperties = args.includeCustomProperties === true;
       const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' ? Math.floor(args.limit) : 100));
-      const severityOverrides: Record<string, Severity> = {
-        'unknown-property': 'off',
-        'duplicate-property': 'off',
-        'zero-unit': 'off',
-        'shorthand-override': 'off',
-        'deprecated-property': 'off',
-        'unknown-keyframe': 'off',
-        'low-contrast': 'off',
-        'important-usage': 'off',
-        'invalid-hex-color': 'off',
-        'unknown-at-rule': 'off',
-        'unknown-pseudo': 'off',
-        'unknown-custom-property': 'off',
-        'empty-ruleset': 'hint',
-        'ineffective-property': 'hint',
-        'unused-symbol': 'hint',
-        'unused-custom-property': includeCustomProperties ? 'hint' : 'off',
-      };
+      const severityOverrides: Record<string, Severity> = {};
+      for (const code of DIAGNOSTIC_CODES) severityOverrides[code] = 'off';
+      severityOverrides['empty-ruleset'] = 'hint';
+      severityOverrides['ineffective-property'] = 'hint';
+      severityOverrides['unused-symbol'] = 'hint';
+      severityOverrides['unused-custom-property'] = includeCustomProperties ? 'hint' : 'off';
 
       const targets: IndexedDocEntry[] = [];
       if (filePath) {
@@ -536,16 +556,15 @@ export function callMcpTool(
         if (!loaded) {
           return { result: { error: `File not found inside workspace roots: ${filePath}` }, isError: true };
         }
-        const matched = [...ctx.docs.values()].find((d) => d.path === loaded.path);
-        if (matched) {
+        const matched = ctx.docs.get(loaded.uri);
+        if (matched && matched.doc.src === loaded.content) {
           targets.push(matched);
         } else {
-          const uri = `file:///${loaded.path.replace(/\\/g, '/')}`;
           targets.push({
             path: loaded.path,
             relPath: loaded.relPath,
-            uri,
-            doc: openDoc(uri, loaded.content, dialectForPath(loaded.path)),
+            uri: loaded.uri,
+            doc: openDoc(loaded.uri, loaded.content, dialectForPath(loaded.path)),
             words: new Uint32Array(8),
           });
         }
@@ -668,6 +687,7 @@ export function callMcpTool(
         result: {
           ratio: rounded,
           rating: wcagRating(ratio),
+          ...(bg.color.a < 0.999 ? { backgroundHasAlpha: true } : {}),
           passes: {
             aaNormal: ratio >= 4.5,
             aaLarge: ratio >= 3.0,
@@ -756,27 +776,36 @@ export function callMcpTool(
     case 'opencss_find_references': {
       const symbol = typeof args.symbol === 'string' ? args.symbol.trim() : '';
       if (!symbol) return { result: { error: 'Provide a non-empty symbol name.' }, isError: true };
+      if (symbol.length > 256) return { result: { error: 'Symbol name exceeds 256 characters.' }, isError: true };
+      const includeMarkup = args.includeMarkup !== false;
       const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' ? Math.floor(args.limit) : 100));
 
-      const searchWord = symbol.startsWith('.') || symbol.startsWith('#') || symbol.startsWith('%') ? symbol.slice(1) : symbol;
+      const searchWord = symbol.startsWith('.') || symbol.startsWith('#') || symbol.startsWith('%') || symbol.startsWith('@')
+        ? symbol.slice(1)
+        : symbol;
       const service = new Service(ctx.index);
-      const candidateEntries = [...ctx.docs.values()].filter((e) => mayMention(e.words, searchWord));
+      const candidateEntries = [...ctx.docs.values()].filter(
+        (e) => mayMention(e.words, searchWord) || (symbol !== searchWord && mayMention(e.words, symbol)),
+      );
 
-      // Prefer using Service.references when we can locate a definition token offset; otherwise fall back to word-boundary scan
+      // Prefer using Service.references when we can locate a definition token offset; otherwise fall back to bounded word scan
       const allKinds: CssSymbolKind[] = [
-        'custom-property', 'sf-template', 'sf-interface', 'sf-macro', 'sf-slot', 'sf-variant',
+        'custom-property', 'sf-template', 'sf-interface', 'sf-macro', 'sf-slot', 'sf-variant', 'sf-block',
         'keyframes', 'layer', 'container', 'scss-var', 'scss-mixin', 'scss-function', 'scss-placeholder',
         'less-var', 'class', 'id',
       ];
       let anchorDoc: Doc | undefined;
       let anchorOffset = -1;
+      let anchorKind: CssSymbolKind | undefined;
       for (const k of allKinds) {
-        const def = ctx.index.find(k, symbol)[0];
+        const lookupName = k === 'sf-slot' && symbol.startsWith('@') ? symbol.slice(1) : symbol;
+        const def = ctx.index.find(k, lookupName)[0];
         if (def) {
           const entry = ctx.docs.get(def.uri);
           if (entry) {
             anchorDoc = entry.doc;
-            anchorOffset = def.nameSpan.start + (symbol.startsWith('.') || symbol.startsWith('#') ? 1 : 0);
+            anchorKind = k;
+            anchorOffset = def.nameSpan.start + (lookupName.startsWith('.') || lookupName.startsWith('#') ? 1 : 0);
             break;
           }
         }
@@ -785,7 +814,7 @@ export function callMcpTool(
       const uriToEntry = new Map<string, IndexedDocEntry>();
       for (const e of ctx.docs.values()) uriToEntry.set(e.uri, e);
 
-      const references: { file: string; line: number; column: number; snippet: string }[] = [];
+      const references: { file: string; line: number; column: number; snippet: string; inMarkup?: true }[] = [];
       if (anchorDoc && anchorOffset >= 0) {
         const locs = service.references(anchorDoc, anchorOffset, () => candidateEntries.map((e) => e.doc));
         for (const loc of locs) {
@@ -801,20 +830,38 @@ export function callMcpTool(
           });
         }
       } else {
-        const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`, 'g');
         for (const entry of candidateEntries) {
           if (references.length >= limit) break;
-          re.lastIndex = 0;
-          let m: RegExpExecArray | null;
-          while ((m = re.exec(entry.doc.src)) !== null) {
-            if (references.length >= limit) break;
-            const lc = lineColAt(entry.doc.src, m.index);
+          const hits = findWordOccurrences(entry.doc.src, symbol, limit - references.length);
+          for (const off of hits) {
+            const lc = lineColAt(entry.doc.src, off);
             references.push({
               file: entry.relPath,
               line: lc.line,
               column: lc.column,
-              snippet: lineSnippetAt(entry.doc.src, m.index),
+              snippet: lineSnippetAt(entry.doc.src, off),
+            });
+          }
+        }
+      }
+
+      // Cross-stack markup reference search (HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP) for markup-visible symbols
+      const STYLESHEET_ONLY_KINDS = new Set<CssSymbolKind>([
+        'scss-mixin', 'scss-function', 'scss-placeholder', 'scss-var', 'less-var', 'sf-macro', 'sf-interface', 'sf-block', 'layer',
+      ]);
+      if (includeMarkup && references.length < limit && ctx.markupFiles && (!anchorKind || !STYLESHEET_ONLY_KINDS.has(anchorKind))) {
+        const markupNeedle = anchorKind === 'sf-slot' ? `@${searchWord}` : searchWord;
+        for (const mf of ctx.markupFiles(markupNeedle)) {
+          if (references.length >= limit) break;
+          const hits = findWordOccurrences(mf.content, markupNeedle, limit - references.length);
+          for (const off of hits) {
+            const lc = lineColAt(mf.content, off);
+            references.push({
+              file: mf.relPath,
+              line: lc.line,
+              column: lc.column,
+              snippet: lineSnippetAt(mf.content, off),
+              inMarkup: true,
             });
           }
         }

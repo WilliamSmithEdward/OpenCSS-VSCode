@@ -141,7 +141,7 @@ export interface CodeLensOptions {
   specificity?: boolean;
 }
 
-/** Finds the token at or immediately touching `offset` via binary search. */
+/** Finds the token at or immediately touching `offset` via binary search (preferring word tokens over adjacent punctuation). */
 export function tokenAt(tokens: readonly Token[], offset: number): Token | undefined {
   let lo = 0;
   let hi = tokens.length - 1;
@@ -150,7 +150,19 @@ export function tokenAt(tokens: readonly Token[], offset: number): Token | undef
     const t = tokens[mid];
     if (offset < t.start) hi = mid - 1;
     else if (offset > t.end) lo = mid + 1;
-    else return t.kind === 'eof' ? undefined : t;
+    else {
+      if (t.kind === 'eof') return undefined;
+      // When cursor sits at the exact boundary between a punctuation/delim token and an adjacent word token
+      // (e.g. `.|card`, `var(|--x)`), prefer the adjacent identifier/word token.
+      const isPunct = t.kind === 'delim' || t.kind === 'colon' || t.kind === 'lparen' || t.kind === 'rparen' || t.kind === 'comma' || t.kind === 'semicolon' || t.kind === 'lbrace' || t.kind === 'rbrace';
+      if (isPunct && offset === t.end && mid + 1 < tokens.length && tokens[mid + 1].start === offset && tokens[mid + 1].kind !== 'eof') {
+        return tokens[mid + 1];
+      }
+      if (isPunct && offset === t.start && mid > 0 && tokens[mid - 1].end === offset && tokens[mid - 1].kind !== 'eof') {
+        return tokens[mid - 1];
+      }
+      return t;
+    }
   }
   return undefined;
 }
@@ -1174,7 +1186,7 @@ export class Service {
         } else if (target.kind === 'id' && tok.kind === 'hash' && tok.text === target.name) {
           out.push({ uri: d.uri, span: { start: tok.start, end: tok.end } });
         } else if (
-          (target.kind === 'keyframes' || target.kind === 'layer' || target.kind === 'container' || target.kind === 'scss-mixin' || target.kind === 'scss-function' || target.kind === 'sf-template' || target.kind === 'sf-macro' || target.kind === 'sf-slot' || target.kind === 'sf-variant' || target.kind === 'sf-block') &&
+          (target.kind === 'keyframes' || target.kind === 'layer' || target.kind === 'container' || target.kind === 'scss-mixin' || target.kind === 'scss-function' || target.kind === 'sf-template' || target.kind === 'sf-interface' || target.kind === 'sf-macro' || target.kind === 'sf-slot' || target.kind === 'sf-variant' || target.kind === 'sf-block') &&
           tok.kind === 'ident' &&
           tok.text === target.name
         ) {

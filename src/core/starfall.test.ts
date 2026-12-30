@@ -453,10 +453,18 @@ describe('StarfallCSS integration', () => {
     expect(explainDataSfToken(themeUtilTokens[0], index).detail).toContain('#10b981');
     expect(explainDataSfToken(themeUtilTokens[1], index).detail).toContain('#38bdf8');
 
-    // Twig & PHP keyed `'data-sf'` WCAG contrast scanner
+    // Twig, PHP, JSX expression, and `sf(...)` WCAG contrast scanner
     const twigBad = `{{ form_widget(f, { attr: { 'data-sf': 'ui-btn | bg:primary text:white' } }) }}`;
     const phpBad = `$opts = ['data-sf' => 'ui-btn | bg:primary text:white'];`;
+    const jsxBad = `<button data-sf={'ui-btn | bg:primary text:white'}>Bad</button>`;
+    const sfCallBad = `const cls = sf('ui-btn | bg:primary text:white');`;
     expect(findAllDataSfContrastIssues(twigBad)).toHaveLength(1);
     expect(findAllDataSfContrastIssues(phpBad)).toHaveLength(1);
+    expect(findAllDataSfContrastIssues(jsxBad)).toHaveLength(1);
+    expect(findAllDataSfContrastIssues(sfCallBad)).toHaveLength(1);
+
+    // Service.references finds `@interface` definition + `implements` usages
+    const ifaceRefs = service.references(doc, v18Src.indexOf('scroll-pane') + 2, () => [doc]);
+    expect(ifaceRefs.length).toBeGreaterThanOrEqual(2);
   });
 });
