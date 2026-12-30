@@ -131,8 +131,9 @@ export class Workspace implements vscode.Disposable {
       }),
       vscode.workspace.onDidChangeTextDocument((e) => {
         if (this.disposed) return;
-        if (isStyleLanguage(e.document.languageId) && isRealDocumentUri(e.document.uri)) {
+        if (e.contentChanges.length > 0 && isStyleLanguage(e.document.languageId) && isRealDocumentUri(e.document.uri)) {
           this.stale.add(e.document);
+          this.scheduleChange(250);
         }
       }),
       vscode.workspace.onDidCloseTextDocument((d) => {
@@ -156,13 +157,16 @@ export class Workspace implements vscode.Disposable {
     );
   }
 
-  private scheduleChange(): void {
+  private scheduleChange(delayMs = 100): void {
     if (this.disposed) return;
     if (this.changeTimer) clearTimeout(this.changeTimer);
     this.changeTimer = setTimeout(() => {
       this.changeTimer = undefined;
-      if (!this.disposed) this.changed.fire();
-    }, 100);
+      if (!this.disposed) {
+        this.flush();
+        this.changed.fire();
+      }
+    }, delayMs);
   }
 
   private queueDiskIndex(uri: vscode.Uri): void {

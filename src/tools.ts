@@ -188,6 +188,15 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     return !disposed && res.code === 0 && res.stdout.length > 0 ? res.stdout : undefined;
   };
 
+  const changeWatcher = vscode.workspace.onDidChangeTextDocument((e) => {
+    if (disposed || e.contentChanges.length === 0 || e.document.uri.scheme !== 'file') return;
+    // Clear stale on-disk CLI diagnostics (e.g. Stylelint / `starfall check` contrast warnings)
+    // as soon as the working buffer changes (including unapplied Copilot edits); `onDidSaveTextDocument`
+    // will re-check once saved or rolled back.
+    if (diags.has(e.document.uri)) diags.delete(e.document.uri);
+    if (sfDiags.has(e.document.uri)) sfDiags.delete(e.document.uri);
+  });
+
   const saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
     if (doc.uri.scheme !== 'file') return;
     const isStyle = ['css', 'scss', 'less', 'postcss', 'starfall'].includes(doc.languageId);
@@ -214,7 +223,7 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   });
 
   return {
-    disposables: [cleanup, diags, sfDiags, saveWatcher, analyseCmd, starfallCheckCmd],
+    disposables: [cleanup, diags, sfDiags, changeWatcher, saveWatcher, analyseCmd, starfallCheckCmd],
     runStylelintFile,
     runStylelintWorkspace,
     runStarfallCheck,

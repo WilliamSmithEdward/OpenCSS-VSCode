@@ -11,6 +11,7 @@ All notable changes to OpenCSS will be documented in this file.
   - Added `invalid-hex-color`, `unknown-at-rule` (with quick fix), `unknown-pseudo` (with quick fix), and `unknown-custom-property` (no-fallback `var(--*)` when workspace is indexed).
   - Fixed `unknown-keyframe` to check `animation:` shorthand (not just `animation-name`), extended `low-contrast` to single-color `background:` shorthand and `$token` colors, upgraded `calc-spacing` + its quick fix and `Fix All` to support nested parentheses (`calc(var(--w)+10px)`) and unnecessary ineffective properties, and added `opencss.starfall.strict` + 1-based column ranges to `starfall check --json`.
 - **StarfallCSS DX polish**: Enabled `data-sf` utility completions after stacked modifier/`!` prefixes (`hover:li`, `@md:pa`, `!pad`) and `@` modifiers alongside `@slot`s, enriched `data-sf` workspace `@template` hovers with inherited variants/slots/`@vars`, added Hex/RGB/OKLCH color previews to `$var:#hex` and `[prop:#hex]` hovers, and added compiled `@layer`/`@scope` hover previews on `.sf.css` `@slot` and `@variant` declarations.
+- **Live unsaved-buffer diagnostic refresh**: Flush and broadcast workspace index changes on debounced in-memory stylesheet edits (so cross-file `low-contrast` and token diagnostics immediately reflect unapplied Copilot edits or rollbacks) and clear stale on-disk Stylelint / `starfall check` diagnostics as soon as a file buffer changes in memory.
 
 ## 1.1.4
 
