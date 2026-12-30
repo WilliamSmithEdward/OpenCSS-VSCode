@@ -320,6 +320,16 @@ export function checkDoc(
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
         checkSelectorPseudos(stmt);
+        if (ast.dialect === 'scss' && options.isSymbolUsed && stmt.selector.includes('%')) {
+          const phRe = /%([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+          let pm: RegExpExecArray | null;
+          while ((pm = phRe.exec(stmt.selector)) !== null) {
+            if (!options.isSymbolUsed('scss-placeholder', pm[0])) {
+              const start = stmt.selectorSpan.start + pm.index;
+              emit('unused-symbol', `SCSS placeholder '${pm[0]}' appears unused in the workspace`, start, start + pm[0].length, undefined, true);
+            }
+          }
+        }
         if (stmt.body.length === 0) {
           if (ast.dialect !== 'starfall') {
             emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end, undefined, true);

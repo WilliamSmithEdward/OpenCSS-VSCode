@@ -363,5 +363,15 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const allFixes = fixAllEdits(doc, probs);
     expect(allFixes.some((e) => e.newText === 'calc(var(--w) + 10px)')).toBe(true);
     expect(allFixes.some((e) => e.newText === '')).toBe(true);
+
+    // Unused SCSS `%placeholder` detection
+    const scssPhDoc = openDoc('file:///ph.scss', '%dead-ph { color: red; }\n%live-ph { color: blue; }\n.a { @extend %live-ph; }', 'scss');
+    const phProbs = checkDoc(scssPhDoc.ast, scssPhDoc.src, scssPhDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isSymbolUsed: (_kind, name) => name === '%live-ph',
+    });
+    const unusedPh = phProbs.filter((p) => p.code === 'unused-symbol');
+    expect(unusedPh).toHaveLength(1);
+    expect(unusedPh[0].message).toContain('%dead-ph');
   });
 });
