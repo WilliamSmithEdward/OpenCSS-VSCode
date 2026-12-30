@@ -2,6 +2,15 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## Unreleased
+
+- **Expanded dead-code detection & linting**:
+  - Added conservative same-rule `ineffective-property` checks (`position: static` + `z-index`/offsets, `display: inline` + width/height/vertical margins, `display: block|inline` + flex/grid properties, `text-overflow: ellipsis` without `overflow`).
+  - Added Bloom-filter-backed workspace dead-code detection (`unused-symbol` with `DiagnosticTag.Unnecessary` for unreferenced `@keyframes`, `@mixin`, `@function`, and Starfall `@macro`; plus opt-in `unused-custom-property`).
+  - Added `broken-import` diagnostics for missing relative `@import` / `@use` / `@forward` / `composes` targets.
+  - Added `invalid-hex-color`, `unknown-at-rule` (with quick fix), `unknown-pseudo` (with quick fix), and `unknown-custom-property` (no-fallback `var(--*)` when workspace is indexed).
+  - Fixed `unknown-keyframe` to check `animation:` shorthand (not just `animation-name`), extended `low-contrast` to single-color `background:` shorthand and `$token` colors, upgraded `calc-spacing` + its quick fix to support nested parentheses (`calc(var(--w)+10px)`), and added `opencss.starfall.strict` + 1-based column ranges to `starfall check --json`.
+
 ## 1.1.4
 
 - Ignore virtual diff/snapshot document URI schemes (such as Copilot Edits before-snapshots and `git:` diff panes) during diagnostics, workspace indexing, TODO highlighting, CodeLenses, inlay hints, code actions, and rename so only the working file ("after" state, or the reverted file on rollback) reports diagnostics without duplicates.

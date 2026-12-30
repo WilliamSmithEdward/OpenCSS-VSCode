@@ -269,9 +269,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         items.push(d);
       }
 
+      const severityOverrides = cfg.get<Record<string, Severity>>('diagnostics.severity', {});
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
         problems: cfg.get<boolean>('diagnostics.problems', true),
-        severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+        severityOverrides,
+        workspaceIndexed: workspace.indexed,
+        isSymbolUsed: workspace.indexed
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
+          : undefined,
       });
       for (const p of problems) {
         if (items.length >= MAX_DIAGNOSTICS) break;
@@ -279,7 +284,42 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         d.source = 'OpenCSS';
         d.code = p.code;
         if (p.code === 'deprecated-property') d.tags = [vscode.DiagnosticTag.Deprecated];
+        else if (p.unnecessary) d.tags = [vscode.DiagnosticTag.Unnecessary];
         items.push(d);
+      }
+
+      // Broken relative @import / @use / @forward / composes path check on `file:` URIs
+      const brokenSev = severityOverrides['broken-import'] ?? 'warning';
+      if (uri.scheme === 'file' && cfg.get<boolean>('diagnostics.problems', true) && brokenSev !== 'off') {
+        const baseDir = dirname(uri.fsPath);
+        for (const imp of doc.info.imports) {
+          if (items.length >= MAX_DIAGNOSTICS) break;
+          if (!imp.target.startsWith('./') && !imp.target.startsWith('../')) continue;
+          const resolved = resolve(baseDir, imp.target);
+          const dir = dirname(resolved);
+          const base = basename(resolved);
+          const candidates = [
+            resolved,
+            `${resolved}.css`,
+            `${resolved}.scss`,
+            `${resolved}.less`,
+            `${resolved}.sf.css`,
+            `${resolved}.sf`,
+            resolve(dir, `_${base}`),
+            resolve(dir, `_${base}.scss`),
+            resolve(dir, `_${base}.css`),
+          ];
+          if (!candidates.some((c) => existsSync(c))) {
+            const d = new vscode.Diagnostic(
+              rangeOf(doc, imp.span),
+              vscode.l10n.t("Cannot find imported stylesheet '{0}'", imp.target),
+              mapSeverity(brokenSev),
+            );
+            d.source = 'OpenCSS';
+            d.code = 'broken-import';
+            items.push(d);
+          }
+        }
       }
     }
 

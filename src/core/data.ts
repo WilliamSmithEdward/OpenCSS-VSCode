@@ -505,21 +505,25 @@ export function mdnAtRuleUrl(name: string): string {
 }
 
 /** Simple Levenshtein distance for "Did you mean?" typo suggestions. */
-export function closestProperty(input: string, maxDist = 2): string | undefined {
+export function closestInSet(input: string, candidates: Iterable<string>, maxDist = 2): string | undefined {
   const lower = input.toLowerCase();
   if (lower.length < 3) return undefined;
   let best: string | undefined;
   let bestDist = maxDist + 1;
-  for (const prop of KNOWN_PROPERTIES) {
-    if (Math.abs(prop.length - lower.length) > maxDist) continue;
-    const d = editDistance(lower, prop, bestDist - 1);
+  for (const cand of candidates) {
+    if (Math.abs(cand.length - lower.length) > maxDist) continue;
+    const d = editDistance(lower, cand, bestDist - 1);
     if (d < bestDist) {
       bestDist = d;
-      best = prop;
+      best = cand;
       if (d === 1) break;
     }
   }
   return best;
+}
+
+export function closestProperty(input: string, maxDist = 2): string | undefined {
+  return closestInSet(input, KNOWN_PROPERTIES, maxDist);
 }
 
 function editDistance(a: string, b: string, limit: number): number {

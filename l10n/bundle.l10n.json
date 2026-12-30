@@ -2,6 +2,7 @@
   "1 reference": "1 reference",
   "Analyse Workspace (Stylelint)": "Analyse Workspace (Stylelint)",
   "Baseline Target": "Baseline Target",
+  "Cannot find imported stylesheet '{0}'": "Cannot find imported stylesheet '{0}'",
   "Cannot rename in a read-only document.": "Cannot rename in a read-only document.",
   "Cannot rename this CSS token.": "Cannot rename this CSS token.",
   "Choose conversion direction": "Choose conversion direction",

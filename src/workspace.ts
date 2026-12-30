@@ -414,6 +414,28 @@ export class Workspace implements vscode.Disposable {
     }
   }
 
+  /**
+   * Conservative O(1)-per-file workspace usage check backed by 256-bit Bloom filters.
+   * Returns `true` if any other indexed stylesheet *might* mention `name`, or if `defSrc`
+   * mentions `name` more than once (declaration + at least one usage).
+   */
+  isSymbolUsed(name: string, defUri: string, defSrc: string): boolean {
+    const word = name.startsWith('%') ? name.slice(1) : name;
+    if (!word) return true;
+    for (const [uri, filter] of this.words) {
+      if (uri === defUri) continue;
+      if (mayMention(filter, word)) return true;
+    }
+    // Check if defining file mentions `name` at least twice (definition + usage)
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`, 'g');
+    let count = 0;
+    while (re.exec(defSrc) !== null) {
+      if (++count >= 2) return true;
+    }
+    return false;
+  }
+
   /** Returns all candidate docs whose Bloom filter may contain `word`. */
   async candidateDocs(word: string, isCancelled?: () => boolean): Promise<Doc[]> {
     this.flush();
