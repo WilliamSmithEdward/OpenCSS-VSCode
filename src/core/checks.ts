@@ -296,7 +296,7 @@ export function checkDoc(
     const cleaned = decl.value
       .replace(/#\{[^}]*\}/g, (s) => ' '.repeat(s.length))
       .replace(/url\([^)]*\)/gi, (s) => ' '.repeat(s.length))
-      .replace(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g, (s) => ' '.repeat(s.length));
+      .replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, (s) => ' '.repeat(s.length));
     HEX_TOKEN_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = HEX_TOKEN_RE.exec(cleaned)) !== null) {
