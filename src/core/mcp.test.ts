@@ -194,9 +194,10 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
       jsonrpc: '2.0',
       id: 3,
       method: 'prompts/get',
-      params: { name: 'audit-css-dead-code', arguments: { __proto__: 'polluted', filePath: 'components.css' } },
+      params: { name: 'audit-css-dead-code', arguments: { __proto__: 'polluted', undeclaredKey: 'ignored', filePath: 'components.css' } },
     }) as { result: { messages: { content: { text: string } }[] } };
     expect(protoPrompt.result.messages[0].content.text).toContain('components.css');
+    expect(protoPrompt.result.messages[0].content.text).not.toContain('ignored');
 
     const call = handle({
       jsonrpc: '2.0',
