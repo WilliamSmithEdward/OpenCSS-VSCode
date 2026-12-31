@@ -135,6 +135,74 @@ suite('OpenCSS VS Code integration', () => {
     assert.ok(parsed.mcpServers.opencss.args.includes('--root'));
   });
 
+  test('surfaces dead CSS in the Problems pane with non-Hint severities and clears contrast lints immediately on uncommitted edits', async () => {
+    await api.codeReady();
+
+    const deadDoc = await vscode.workspace.openTextDocument({
+      language: 'css',
+      content: [
+        ':root { --never-used-token: 12px; }',
+        '.never-referenced-class { color: red; }',
+        '.empty-dead-rule {}',
+        '@keyframes never-used-kf { to { opacity: 0; } }',
+        '.noop-box { position: static; top: 10px; }',
+      ].join('\n'),
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const deadDiags = vscode.languages.getDiagnostics(deadDoc.uri).filter((d) => d.source === 'OpenCSS');
+    for (const code of ['empty-ruleset', 'ineffective-property', 'unused-symbol', 'unused-selector', 'unused-custom-property']) {
+      const hit = deadDiags.find((d) => d.code === code);
+      assert.ok(hit, `Expected dead-CSS diagnostic '${code}' in Problems pane, got: ${deadDiags.map((d) => String(d.code)).join(', ')}`);
+      assert.ok(
+        hit.severity <= vscode.DiagnosticSeverity.Information,
+        `Expected '${code}' severity <= Information (visible in Problems pane), got ${hit.severity}`,
+      );
+      assert.ok(
+        hit.tags?.includes(vscode.DiagnosticTag.Unnecessary),
+        `Expected '${code}' to carry DiagnosticTag.Unnecessary`,
+      );
+    }
+
+    // Live contrast lints clear immediately on unsaved ("uncommitted") edits in CSS and markup
+    const contrastCss = await vscode.workspace.openTextDocument({
+      language: 'css',
+      content: '.card { color: #777777; background-color: #888888; }',
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.ok(
+      vscode.languages.getDiagnostics(contrastCss.uri).some((d) => d.code === 'low-contrast'),
+      'Expected initial low-contrast diagnostic',
+    );
+    const fixCss = new vscode.WorkspaceEdit();
+    fixCss.replace(contrastCss.uri, contrastCss.lineAt(0).range, '.card { color: #ffffff; background-color: #000000; }');
+    await vscode.workspace.applyEdit(fixCss);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(
+      vscode.languages.getDiagnostics(contrastCss.uri).some((d) => d.code === 'low-contrast'),
+      false,
+      'low-contrast diagnostic should clear immediately on uncommitted edit',
+    );
+
+    const contrastHtml = await vscode.workspace.openTextDocument({
+      language: 'html',
+      content: '<button data-sf="bg:primary text:white">Save</button>',
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.ok(
+      vscode.languages.getDiagnostics(contrastHtml.uri).some((d) => d.code === 'starfall-wcag-contrast'),
+      'Expected initial starfall-wcag-contrast diagnostic',
+    );
+    const fixHtml = new vscode.WorkspaceEdit();
+    fixHtml.replace(contrastHtml.uri, contrastHtml.lineAt(0).range, '<button data-sf="bg:brand text:on-brand">Save</button>');
+    await vscode.workspace.applyEdit(fixHtml);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(
+      vscode.languages.getDiagnostics(contrastHtml.uri).some((d) => d.code === 'starfall-wcag-contrast'),
+      false,
+      'starfall-wcag-contrast diagnostic should clear immediately on uncommitted edit',
+    );
+  });
+
   test('has no unresolved %key% placeholders in package.json', () => {
     const root = join(__dirname, '../..');
     const pkg = readFileSync(join(root, 'package.json'), 'utf8');

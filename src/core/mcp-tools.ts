@@ -61,6 +61,7 @@ export interface McpWorkspaceContext {
   isSymbolUsed(name: string, defUri: string, defSrc: string, defComments?: readonly { start: number; end: number }[]): boolean;
   isCodeWordUsed?(word: string): boolean;
   isWordInOtherStylesheets?(word: string, defUri: string): boolean;
+  readonly hasCompleteCodeIndex?: boolean;
   markupFiles?(word: string): readonly { relPath: string; content: string }[];
 }
 
@@ -421,7 +422,9 @@ function lintSingleDoc(
     const problems: Problem[] = checkDoc(doc.ast, doc.src, doc.comments, ctx.index, {
       problems: true,
       severityOverrides: opts.severityOverrides,
+      docUri: doc.uri,
       workspaceIndexed: ctx.docs.size > 0,
+      hasCompleteCodeIndex: opts.checkUnused && Boolean(ctx.hasCompleteCodeIndex),
       isCssModule,
       isSymbolUsed: opts.checkUnused
         ? (_kind, name) => ctx.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
@@ -557,12 +560,12 @@ export function callMcpTool(
       const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' ? Math.floor(args.limit) : 100));
       const severityOverrides: Record<string, Severity> = {};
       for (const code of DIAGNOSTIC_CODES) severityOverrides[code] = 'off';
-      severityOverrides['empty-ruleset'] = 'hint';
-      severityOverrides['ineffective-property'] = 'hint';
-      severityOverrides['unused-symbol'] = 'hint';
-      severityOverrides['duplicate-property'] = 'hint';
-      severityOverrides['unused-selector'] = includeSelectors ? 'hint' : 'off';
-      severityOverrides['unused-custom-property'] = includeCustomProperties ? 'hint' : 'off';
+      severityOverrides['empty-ruleset'] = 'warning';
+      severityOverrides['ineffective-property'] = 'warning';
+      severityOverrides['unused-symbol'] = 'warning';
+      severityOverrides['duplicate-property'] = 'warning';
+      severityOverrides['unused-selector'] = includeSelectors ? 'info' : 'off';
+      severityOverrides['unused-custom-property'] = includeCustomProperties ? 'info' : 'off';
 
       const targets: IndexedDocEntry[] = [];
       if (filePath) {

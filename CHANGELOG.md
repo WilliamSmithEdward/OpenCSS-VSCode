@@ -2,6 +2,17 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## Unreleased
+
+- **Eliminate remaining stale contrast lints during uncommitted Copilot edits**:
+  - Guarded disk-based `starfall check` runs when any stylesheet (`.sf.css`, `.sf`, `.css`) or `starfall.config.*` in the folder has uncommitted (`isDirty`) edits, broadened invalidation and `onSave` triggers to include `.css` and `starfall.config.*`, added per-file mutation sequence tracking (`fileLastMutated`) and superseded-run cancellation (`starfallPending`), cleared stale CLI diagnostics when already-dirty files open, and triggered automatic debounced re-checks on clean rollbacks (`Undo` / `Discard`).
+  - Normalized Windows file URI casing across `Workspace` (`openDocs`, `index`, `styleWordIndex`, `diskDocs`) and `DiagnosticCollection` (`setDiags`, `sweepWorkspaceDiagnostics`) so differing drive-letter or path casings never leave zombie disk-backed contrast diagnostics or stale `$color.*` / `--*` token entries alongside open edits; tightened `isRealDocumentUri` to reject query/fragment virtual URIs.
+  - Hardened built-in `low-contrast` checks to prefer current-document and `@theme` / `@theme dark` tokens, reset earlier color literals when overridden by non-static values (`currentColor`, `linear-gradient(...)`), and honor StarfallCSS `@contrast-ignore;` and `@contrast-role non-text;` directives.
+- **Surface dead CSS diagnostics in the VS Code Problems pane**:
+  - Upgraded default severities for dead-CSS rules from `hint`/`off` (which VS Code hides from the Problems pane) to Problems-pane-visible severities while keeping `DiagnosticTag.Unnecessary` dimming (`empty-ruleset`, `ineffective-property`, `unused-symbol` -> `warning`; cross-stack `unused-selector` and `unused-custom-property` -> `info`, conservatively gated on a complete non-truncated workspace code index and skipping `--sf-*`, `--vscode-*`, and utility-escaped selectors).
+  - Updated **OpenCSS: Audit Dead CSS Across Workspace** (`opencss.auditDeadCss`) to populate the Problems pane (`OpenCSS (Dead CSS)` collection without duplicating open-file entries) and automatically revalidate or clear entries as files are opened or edited.
+  - Unified check options across diagnostics and quick fixes (`buildCheckOptions`) so CSS Module and cross-stack dead-CSS quick fixes always match active diagnostics, and displayed per-rule default severities in the OpenCSS Settings webview.
+
 ## 1.2.3
 
 - **Cross-stack dead-CSS engine & exact 53-bit `WordIndex`**:

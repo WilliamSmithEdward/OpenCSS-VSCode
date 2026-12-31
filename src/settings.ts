@@ -5,7 +5,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { DIAGNOSTIC_CODES } from './core/checks';
+import { DEFAULT_SEVERITY, DIAGNOSTIC_CODES } from './core/checks';
 import { activeFolder } from './launchpad';
 
 type ControlType = 'boolean' | 'string' | 'number' | 'enum' | 'stringArray' | 'severityMap';
@@ -205,6 +205,7 @@ function snapshotValues(): Record<string, unknown> {
 function renderHtml(nonce: string, cspSource: string): string {
   const schemaJson = JSON.stringify(SECTIONS).replace(/</g, '\\u003c');
   const codesJson = JSON.stringify([...DIAGNOSTIC_CODES, 'broken-import']).replace(/</g, '\\u003c');
+  const defaultsJson = JSON.stringify({ ...DEFAULT_SEVERITY, 'broken-import': 'warning' }).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -238,6 +239,7 @@ function renderHtml(nonce: string, cspSource: string): string {
     const vscode = acquireVsCodeApi();
     const SECTIONS = ${schemaJson};
     const CODES = ${codesJson};
+    const DEFAULTS = ${defaultsJson};
     let values = {};
 
     function render() {
@@ -316,7 +318,7 @@ function renderHtml(nonce: string, cspSource: string): string {
               for (const lvl of ['', 'error', 'warning', 'info', 'hint', 'off']) {
                 const o = document.createElement('option');
                 o.value = lvl;
-                o.textContent = lvl || 'default';
+                o.textContent = lvl || ('default (' + (DEFAULTS[code] || 'warning') + ')');
                 o.selected = (map[code] || '') === lvl;
                 sel.append(o);
               }

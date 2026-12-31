@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties } from './actions';
-import { checkDoc } from './checks';
+import { checkDoc, DEFAULT_SEVERITY } from './checks';
 import { contrastRatio, findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
 import { formatCss } from './format';
@@ -522,5 +522,63 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(wi.fileHas('file:///a.css', 'beta')).toBe(false);
     expect(wi.hasInOtherFile('alpha', 'file:///b.css')).toBe(true);
     expect(wi.hasInOtherFile('alpha', 'file:///a.css')).toBe(false);
+  });
+
+  it('defaults dead-CSS rules to Problems-pane severities, gates cross-stack checks on complete code index, and hardens low-contrast', () => {
+    // VS Code's Problems pane hides `Hint` severity; dead-CSS rules must default to `warning` or `info`
+    for (const code of ['empty-ruleset', 'ineffective-property', 'unused-symbol', 'unused-custom-property', 'unused-selector'] as const) {
+      expect(['warning', 'info']).toContain(DEFAULT_SEVERITY[code]);
+    }
+
+    const deadDoc = openDoc(
+      'file:///app.css',
+      `:root {\n  --orphan-token: 12px;\n  --sf-btn-radius: 999px;\n  --vscode-editor-background: #000;\n}\n.orphan-cls { color: red; }\n#orphan-id { color: blue; }\n.used-cls { color: green; }\n.w-1\\/2 { width: 50%; }\n`,
+    );
+    const deadIdx = new Index();
+    deadIdx.set(deadDoc.info);
+
+    // Complete workspace code index -> surfaces unused selectors & custom properties at `info` (skipping --sf-*, --vscode-*, and escaped tokens)
+    const completeProbs = checkDoc(deadDoc.ast, deadDoc.src, deadDoc.comments, deadIdx, {
+      docUri: deadDoc.uri,
+      workspaceIndexed: true,
+      hasCompleteCodeIndex: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: (w) => w === 'used-cls',
+      isWordInOtherStylesheets: () => false,
+    });
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.severity === 'info' && p.message.includes('.orphan-cls'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.severity === 'info' && p.message.includes('#orphan-id'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.message.includes('.used-cls'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.message.includes('w-1'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.severity === 'info' && p.message.includes('--orphan-token'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.message.includes('--sf-btn-radius'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.message.includes('--vscode-editor-background'))).toBe(false);
+
+    // Pure CSS library / truncated code index (`hasCompleteCodeIndex: false`) -> stays silent on cross-stack selector/var/module checks
+    const pureCssProbs = checkDoc(deadDoc.ast, deadDoc.src, deadDoc.comments, deadIdx, {
+      docUri: deadDoc.uri,
+      workspaceIndexed: true,
+      hasCompleteCodeIndex: false,
+      isCssModule: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: () => false,
+      isWordInOtherStylesheets: () => false,
+    });
+    expect(pureCssProbs.some((p) => p.code === 'unused-selector' || p.code === 'unused-custom-property' || p.code === 'unused-symbol')).toBe(false);
+
+    // Contrast hardening: `@contrast-ignore`, `@contrast-role non-text`, non-static override invalidation, and `docUri` / `@theme dark` preference
+    const contrastIndex = new Index();
+    const otherTokens = openDoc('file:///old.sf.css', `@theme {\n  $color.fg: #777777;\n  $color.surface: #888888;\n}\n`, 'starfall');
+    const curSf = openDoc(
+      'file:///cur.sf.css',
+      `@theme {\n  $color.fg: #111111;\n  $color.surface: #ffffff;\n}\n@theme dark {\n  $color.fg: #ffffff;\n  $color.surface: #111111;\n}\n@template ok-card {\n  color: $color.fg;\n  background-color: $color.surface;\n  @dark {\n    color: $color.fg;\n    background-color: $color.surface;\n  }\n}\n@template ignored-icon {\n  @contrast-ignore;\n  color: #777777;\n  background-color: #888888;\n}\n@template non-text-bar {\n  @contrast-role non-text;\n  color: #777777;\n  background-color: #888888;\n}\n@template overridden {\n  color: #777777;\n  color: currentColor;\n  background-color: #888888;\n}\n@template genuinely-bad {\n  color: #777777;\n  background-color: #888888;\n}\n`,
+      'starfall',
+    );
+    contrastIndex.set(otherTokens.info);
+    contrastIndex.set(curSf.info);
+    const contrastProbs = checkDoc(curSf.ast, curSf.src, curSf.comments, contrastIndex, { docUri: curSf.uri }).filter((p) => p.code === 'low-contrast');
+    expect(contrastProbs).toHaveLength(1);
+    expect(curSf.src.slice(contrastProbs[0].start - 20, contrastProbs[0].end + 20)).toContain('#777777');
+    expect(contrastProbs[0].start).toBeGreaterThan(curSf.src.indexOf('genuinely-bad'));
   });
 });

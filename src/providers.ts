@@ -10,7 +10,7 @@ import {
   codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, type SortOrder,
 } from './core/actions';
 import { pathAt } from './core/ast';
-import { checkDoc, DIAGNOSTIC_CODES, type Severity } from './core/checks';
+import { checkDoc, DIAGNOSTIC_CODES, type Severity, type UnusedCheckKind } from './core/checks';
 import { formatHex, formatHsl, formatOklch, formatRgb, parseColor } from './core/color';
 import { compileErrors } from './core/compile';
 import { formatCss, formatCssRange } from './core/format';
@@ -28,7 +28,7 @@ import {
 } from './core/starfall';
 import { versionErrors, type BaselineTarget } from './core/versions';
 import type { ToolsController } from './tools';
-import { isRealDocumentUri, isStyleLanguage, offsetOf, rangeOf, type Workspace } from './workspace';
+import { canonicalUriString, isRealDocumentUri, isStyleLanguage, normFsPath, offsetOf, rangeOf, type Workspace } from './workspace';
 
 export const STYLE_SELECTOR: vscode.DocumentSelector = [
   { language: 'css' },
@@ -193,6 +193,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
 
 export function registerProviders(workspace: Workspace, tools: ToolsController): vscode.Disposable[] {
   const diags = vscode.languages.createDiagnosticCollection('OpenCSS');
+  const deadDiags = vscode.languages.createDiagnosticCollection('OpenCSS (Dead CSS)');
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
   statusBar.command = 'opencss.openSettings';
 
@@ -237,6 +238,48 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   let disposed = false;
   let sweepGen = 0;
 
+  const setDiags = (collection: vscode.DiagnosticCollection, uri: vscode.Uri, items: vscode.Diagnostic[]): void => {
+    if (uri.scheme === 'file') {
+      const norm = normFsPath(uri.fsPath);
+      const stale: vscode.Uri[] = [];
+      collection.forEach((u) => {
+        if (u.scheme === 'file' && normFsPath(u.fsPath) === norm && u.toString() !== uri.toString()) {
+          stale.push(u);
+        }
+      });
+      for (const u of stale) collection.delete(u);
+    }
+    if (items.length === 0) collection.delete(uri);
+    else collection.set(uri, items);
+  };
+
+  const buildCheckOptions = (
+    uri: vscode.Uri,
+    doc: Doc,
+    cfg: vscode.WorkspaceConfiguration,
+    severityOverrides?: Record<string, Severity>,
+    forceProblems?: boolean,
+  ) => {
+    const isCssModule = /\.module\.(?:css|scss|less|pcss)$/i.test(uri.fsPath);
+    return {
+      problems: forceProblems ?? cfg.get<boolean>('diagnostics.problems', true),
+      severityOverrides: severityOverrides ?? cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
+      docUri: doc.uri,
+      workspaceIndexed: workspace.indexed,
+      hasCompleteCodeIndex: workspace.hasCompleteCodeIndex,
+      isCssModule,
+      isSymbolUsed: workspace.indexed
+        ? (_kind: UnusedCheckKind, name: string) => workspace.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
+        : undefined,
+      isCodeWordUsed: workspace.codeIndexed && !workspace.codeTruncated
+        ? (word: string) => workspace.isCodeWordUsed(word)
+        : undefined,
+      isWordInOtherStylesheets: workspace.indexed
+        ? (word: string) => workspace.isWordInOtherStylesheets(word, doc.uri)
+        : undefined,
+    };
+  };
+
   const computeDiagnosticsForDoc = (uri: vscode.Uri, doc: Doc): void => {
     if (disposed) return;
     if (!isRealDocumentUri(uri)) {
@@ -249,7 +292,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       doc.src.length > MAX_HEAVY_DOC_BYTES ||
       matchesAny(uri.fsPath, getDiagExcludes(cfg))
     ) {
-      diags.delete(uri);
+      setDiags(diags, uri, []);
       return;
     }
     const items: vscode.Diagnostic[] = [];
@@ -281,22 +324,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
 
       const severityOverrides = cfg.get<Record<string, Severity>>('diagnostics.severity', {});
-      const isCssModule = /\.module\.(?:css|scss|less|pcss)$/i.test(uri.fsPath);
-      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
-        problems: cfg.get<boolean>('diagnostics.problems', true),
-        severityOverrides,
-        workspaceIndexed: workspace.indexed,
-        isCssModule,
-        isSymbolUsed: workspace.indexed
-          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
-          : undefined,
-        isCodeWordUsed: workspace.codeIndexed
-          ? (word) => workspace.isCodeWordUsed(word)
-          : undefined,
-        isWordInOtherStylesheets: workspace.indexed
-          ? (word) => workspace.isWordInOtherStylesheets(word, doc.uri)
-          : undefined,
-      });
+      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, buildCheckOptions(uri, doc, cfg, severityOverrides));
       for (const p of problems) {
         if (items.length >= MAX_DIAGNOSTICS) break;
         const d = new vscode.Diagnostic(rangeOf(doc, p), p.message, mapSeverity(p.severity));
@@ -342,24 +370,23 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
     }
 
-    diags.set(uri, items);
+    setDiags(diags, uri, items);
   };
 
   const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade', 'javascript', 'typescript']);
-  const IS_WIN = process.platform === 'win32';
 
-  const deleteDiagsUnderUri = (targetUri: vscode.Uri): void => {
-    diags.delete(targetUri);
+  const deleteDiagsUnderUri = (collection: vscode.DiagnosticCollection, targetUri: vscode.Uri): void => {
+    collection.delete(targetUri);
     if (targetUri.scheme !== 'file') return;
-    const normTarget = IS_WIN ? resolve(targetUri.fsPath).toLowerCase() : resolve(targetUri.fsPath);
+    const normTarget = normFsPath(targetUri.fsPath);
     const prefix = normTarget.endsWith(sep) ? normTarget : `${normTarget}${sep}`;
     const toDelete: vscode.Uri[] = [];
-    diags.forEach((u) => {
+    collection.forEach((u) => {
       if (u.scheme !== 'file') return;
-      const n = IS_WIN ? resolve(u.fsPath).toLowerCase() : resolve(u.fsPath);
+      const n = normFsPath(u.fsPath);
       if (n === normTarget || n.startsWith(prefix)) toDelete.push(u);
     });
-    for (const u of toDelete) diags.delete(u);
+    for (const u of toDelete) collection.delete(u);
   };
 
   const computeMarkupDiagnostics = (document: vscode.TextDocument): void => {
@@ -374,12 +401,12 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       !cfg.get<boolean>('diagnostics.enable', true) ||
       matchesAny(document.uri.fsPath, getDiagExcludes(cfg))
     ) {
-      diags.delete(document.uri);
+      setDiags(diags, document.uri, []);
       return;
     }
     const issues = findAllDataSfContrastIssues(document.getText());
     if (issues.length === 0) {
-      diags.delete(document.uri);
+      setDiags(diags, document.uri, []);
       return;
     }
     const items = issues.map((iss) => {
@@ -393,7 +420,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       d.code = 'starfall-wcag-contrast';
       return d;
     });
-    diags.set(document.uri, items);
+    setDiags(diags, document.uri, items);
   };
 
   const diagTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -402,7 +429,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     const isStyle = isStyleLanguage(document.languageId);
     const isMarkup = MARKUP_DIAG_LANGS.has(document.languageId);
     if (!isStyle && !isMarkup) return;
-    const key = document.uri.toString();
+    const key = canonicalUriString(document.uri);
     const prev = diagTimers.get(key);
     if (prev) clearTimeout(prev);
     diagTimers.set(key, setTimeout(() => {
@@ -413,19 +440,32 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }, 150));
   };
 
+  const isOpenDocUri = (uri: vscode.Uri): boolean => {
+    if (uri.scheme === 'file') {
+      const norm = normFsPath(uri.fsPath);
+      return vscode.workspace.textDocuments.some((d) => d.uri.scheme === 'file' && normFsPath(d.uri.fsPath) === norm);
+    }
+    const s = uri.toString();
+    return vscode.workspace.textDocuments.some((d) => d.uri.toString() === s);
+  };
+
   const sweepWorkspaceDiagnostics = async (): Promise<void> => {
     if (disposed) return;
     const gen = ++sweepGen;
-    const openKeys = new Set(
-      vscode.workspace.textDocuments
-        .filter((d) => (isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri))
-        .map((d) => d.uri.toString()),
-    );
+    const openFilePaths = new Set<string>();
+    const openKeys = new Set<string>();
+    for (const d of vscode.workspace.textDocuments) {
+      if ((isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri)) {
+        openKeys.add(canonicalUriString(d.uri));
+        if (d.uri.scheme === 'file') openFilePaths.add(normFsPath(d.uri.fsPath));
+      }
+    }
 
     // Prune closed diagnostics whose scope is not 'workspace' or that are no longer tracked
     const staleUris: vscode.Uri[] = [];
     diags.forEach((uri) => {
-      const key = uri.toString();
+      if (uri.scheme === 'file' && openFilePaths.has(normFsPath(uri.fsPath))) return;
+      const key = canonicalUriString(uri);
       if (openKeys.has(key)) return;
       const scope = vscode.workspace.getConfiguration('opencss', uri).get<string>('diagnostics.scope', 'open');
       if (scope !== 'workspace' || !workspace.trackedFiles.has(key)) {
@@ -436,7 +476,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
     for (const [uriStr, entry] of workspace.trackedFiles) {
       if (disposed || gen !== sweepGen) return;
-      if (openKeys.has(uriStr)) continue;
+      if (openKeys.has(uriStr) || openFilePaths.has(normFsPath(entry.fsPath))) continue;
       const uri = vscode.Uri.parse(uriStr);
       const cfg = vscode.workspace.getConfiguration('opencss', uri);
       if (cfg.get<string>('diagnostics.scope', 'open') !== 'workspace') {
@@ -450,7 +490,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       const text = await workspace.docTextByUri(uriStr);
       if (disposed || gen !== sweepGen) return;
       // Re-check if the file was opened (and potentially edited) while reading from disk
-      if (vscode.workspace.textDocuments.some((d) => d.uri.toString() === uriStr)) continue;
+      if (isOpenDocUri(uri)) continue;
       if (text === undefined) {
         diags.delete(uri);
         continue;
@@ -855,14 +895,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       if (!isRealDocumentUri(document.uri)) return [];
       const doc = workspace.doc(document);
       const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
-      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
-        problems: cfg.get<boolean>('diagnostics.problems', true),
-        severityOverrides: cfg.get<Record<string, Severity>>('diagnostics.severity', {}),
-        workspaceIndexed: workspace.indexed,
-        isSymbolUsed: workspace.indexed
-          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
-          : undefined,
-      });
+      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, buildCheckOptions(document.uri, doc, cfg));
       const actions = codeActions(
         doc,
         { start: offsetOf(doc, range.start), end: offsetOf(doc, range.end) },
@@ -1369,40 +1402,35 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       async () => {
         await Promise.all([workspace.ready, workspace.codeReady]);
         workspace.flush();
+        deadDiags.clear();
         const deadOverrides: Record<string, Severity> = {};
         for (const code of DIAGNOSTIC_CODES) deadOverrides[code] = 'off';
-        deadOverrides['empty-ruleset'] = 'hint';
-        deadOverrides['ineffective-property'] = 'hint';
-        deadOverrides['unused-symbol'] = 'hint';
-        deadOverrides['unused-custom-property'] = 'hint';
-        deadOverrides['unused-selector'] = 'hint';
-        deadOverrides['duplicate-property'] = 'hint';
+        deadOverrides['empty-ruleset'] = 'warning';
+        deadOverrides['ineffective-property'] = 'warning';
+        deadOverrides['unused-symbol'] = 'warning';
+        deadOverrides['duplicate-property'] = 'warning';
+        if (workspace.hasCompleteCodeIndex) {
+          deadOverrides['unused-custom-property'] = 'info';
+          deadOverrides['unused-selector'] = 'info';
+        } else if (workspace.indexed && !workspace.codeTruncated) {
+          deadOverrides['unused-custom-property'] = 'info';
+        }
 
         const collected: DeadPickItem[] = [];
-        const seenUris = new Set<string>();
+        const seenKeys = new Set<string>();
+        const seenFsPaths = new Set<string>();
 
-        const auditOne = (uri: vscode.Uri, doc: Doc): void => {
+        const auditOne = (uri: vscode.Uri, doc: Doc, isOpen: boolean): void => {
           if (collected.length >= 500) return;
           const cfg = vscode.workspace.getConfiguration('opencss', uri);
           if (matchesAny(uri.fsPath, getDiagExcludes(cfg))) return;
-          const isCssModule = /\.module\.(?:css|scss|less|pcss)$/i.test(uri.fsPath);
-          const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
-            problems: true,
-            severityOverrides: deadOverrides,
-            workspaceIndexed: workspace.indexed,
-            isCssModule,
-            isSymbolUsed: workspace.indexed
-              ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
-              : undefined,
-            isCodeWordUsed: workspace.codeIndexed
-              ? (word) => workspace.isCodeWordUsed(word)
-              : undefined,
-            isWordInOtherStylesheets: workspace.indexed
-              ? (word) => workspace.isWordInOtherStylesheets(word, doc.uri)
-              : undefined,
-          });
+          const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, buildCheckOptions(uri, doc, cfg, deadOverrides, true));
           const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
           const rel = folder ? relative(folder, uri.fsPath) : basename(uri.fsPath);
+          const existing = isOpen ? (diags.get(uri) ?? []) : [];
+          const existingKeys = new Set(existing.map((d) => `${String(d.code)}:${d.range.start.line}:${d.range.start.character}`));
+          const fileDiags: vscode.Diagnostic[] = [];
+
           for (const p of problems) {
             if (collected.length >= 500) break;
             if (p.code === 'duplicate-property' && !p.unnecessary) continue;
@@ -1413,6 +1441,14 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
               uri,
               range: r,
             });
+            const dupKey = `${p.code}:${r.start.line}:${r.start.character}`;
+            if (!existingKeys.has(dupKey)) {
+              const d = new vscode.Diagnostic(r, p.message, mapSeverity(p.severity));
+              d.source = 'OpenCSS';
+              d.code = p.code;
+              if (p.unnecessary) d.tags = [vscode.DiagnosticTag.Unnecessary];
+              fileDiags.push(d);
+            }
           }
           if (uri.scheme === 'file') {
             const baseDir = dirname(uri.fsPath);
@@ -1429,29 +1465,43 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
               ];
               if (!candidates.some((c) => existsSync(c))) {
                 const r = rangeOf(doc, imp.span);
+                const msg = vscode.l10n.t("Cannot find imported stylesheet '{0}'", imp.target);
                 collected.push({
-                  label: `$(warning) ${vscode.l10n.t("Cannot find imported stylesheet '{0}'", imp.target)}`,
+                  label: `$(warning) ${msg}`,
                   description: `${rel}:${r.start.line + 1} · broken-import`,
                   uri,
                   range: r,
                 });
+                const dupKey = `broken-import:${r.start.line}:${r.start.character}`;
+                if (!existingKeys.has(dupKey)) {
+                  const d = new vscode.Diagnostic(r, msg, vscode.DiagnosticSeverity.Warning);
+                  d.source = 'OpenCSS';
+                  d.code = 'broken-import';
+                  fileDiags.push(d);
+                }
               }
             }
+          }
+          if (fileDiags.length > 0) {
+            setDiags(deadDiags, uri, fileDiags);
           }
         };
 
         for (const d of vscode.workspace.textDocuments) {
           if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
-            seenUris.add(d.uri.toString());
-            auditOne(d.uri, workspace.doc(d));
+            seenKeys.add(canonicalUriString(d.uri));
+            if (d.uri.scheme === 'file') seenFsPaths.add(normFsPath(d.uri.fsPath));
+            const doc = workspace.doc(d);
+            computeDiagnosticsForDoc(d.uri, doc);
+            auditOne(d.uri, doc, true);
           }
         }
         for (const [uriStr, entry] of workspace.trackedFiles) {
           if (collected.length >= 500) break;
-          if (seenUris.has(uriStr)) continue;
+          if (seenKeys.has(uriStr) || seenFsPaths.has(normFsPath(entry.fsPath))) continue;
           const text = await workspace.docTextByUri(uriStr);
           if (text === undefined) continue;
-          auditOne(vscode.Uri.parse(uriStr), openDoc(uriStr, text, entry.info.dialect));
+          auditOne(vscode.Uri.parse(uriStr), openDoc(uriStr, text, entry.info.dialect), false);
         }
         return collected;
       },
@@ -1462,9 +1512,9 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       return;
     }
     const picked = await vscode.window.showQuickPick(items, {
-      title: vscode.l10n.t('OpenCSS Dead CSS Audit ({0} finding(s))', items.length),
+      title: vscode.l10n.t('OpenCSS Dead CSS Audit ({0} finding(s) added to Problems)', items.length),
       matchOnDescription: true,
-      placeHolder: vscode.l10n.t('Select a finding to jump to its declaration'),
+      placeHolder: vscode.l10n.t('Select a finding to jump to its declaration (all findings also appear in the Problems panel)'),
     });
     if (picked) {
       const doc = await vscode.workspace.openTextDocument(picked.uri);
@@ -1505,6 +1555,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   return [
     diags,
+    deadDiags,
     statusBar,
     new vscode.Disposable(() => {
       disposed = true;
@@ -1553,6 +1604,66 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       updateStatusBar();
       refreshOpenDiagnostics();
       scheduleWorkspaceSweep();
+      // Re-validate any closed-file entries left from a manual Dead CSS Audit so fixed usages clear automatically.
+      const auditedUris: vscode.Uri[] = [];
+      deadDiags.forEach((u) => auditedUris.push(u));
+      if (auditedUris.length > 0) {
+        void (async () => {
+          const deadOverrides: Record<string, Severity> = {};
+          for (const code of DIAGNOSTIC_CODES) deadOverrides[code] = 'off';
+          deadOverrides['empty-ruleset'] = 'warning';
+          deadOverrides['ineffective-property'] = 'warning';
+          deadOverrides['unused-symbol'] = 'warning';
+          deadOverrides['duplicate-property'] = 'warning';
+          if (workspace.hasCompleteCodeIndex) {
+            deadOverrides['unused-custom-property'] = 'info';
+            deadOverrides['unused-selector'] = 'info';
+          } else if (workspace.indexed && !workspace.codeTruncated) {
+            deadOverrides['unused-custom-property'] = 'info';
+          }
+          for (const uri of auditedUris) {
+            if (disposed) return;
+            if (isOpenDocUri(uri)) {
+              deadDiags.delete(uri);
+              continue;
+            }
+            const uriStr = canonicalUriString(uri);
+            const entry = workspace.trackedFiles.get(uriStr);
+            if (!entry) {
+              deadDiags.delete(uri);
+              continue;
+            }
+            const cfg = vscode.workspace.getConfiguration('opencss', uri);
+            if (!cfg.get<boolean>('diagnostics.enable', true) || matchesAny(uri.fsPath, getDiagExcludes(cfg))) {
+              deadDiags.delete(uri);
+              continue;
+            }
+            const text = await workspace.docTextByUri(uriStr);
+            if (disposed || isOpenDocUri(uri)) continue;
+            if (text === undefined) {
+              deadDiags.delete(uri);
+              continue;
+            }
+            const doc = openDoc(uriStr, text, entry.info.dialect);
+            const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, buildCheckOptions(uri, doc, cfg, deadOverrides, true));
+            const existing = diags.get(uri) ?? [];
+            const existingKeys = new Set(existing.map((d) => `${String(d.code)}:${d.range.start.line}:${d.range.start.character}`));
+            const nextDiags: vscode.Diagnostic[] = [];
+            for (const p of problems) {
+              if (p.code === 'duplicate-property' && !p.unnecessary) continue;
+              const r = rangeOf(doc, p);
+              const dupKey = `${p.code}:${r.start.line}:${r.start.character}`;
+              if (existingKeys.has(dupKey)) continue;
+              const d = new vscode.Diagnostic(r, p.message, mapSeverity(p.severity));
+              d.source = 'OpenCSS';
+              d.code = p.code;
+              if (p.unnecessary) d.tags = [vscode.DiagnosticTag.Unnecessary];
+              nextDiags.push(d);
+            }
+            setDiags(deadDiags, uri, nextDiags);
+          }
+        })();
+      }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('opencss.diagnostics.exclude')) {
@@ -1563,13 +1674,20 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         e.affectsConfiguration('opencss.target') ||
         e.affectsConfiguration('opencss.markupIntegration')
       ) {
+        if (!vscode.workspace.getConfiguration('opencss').get<boolean>('diagnostics.enable', true)) {
+          deadDiags.clear();
+        }
         refreshOpenDiagnostics();
         scheduleWorkspaceSweep();
       }
     }),
-    vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      deleteDiagsUnderUri(deadDiags, e.document.uri);
+      scheduleDiagnostics(e.document);
+    }),
     vscode.workspace.onDidOpenTextDocument((d) => {
       updateStatusBar();
+      deleteDiagsUnderUri(deadDiags, d.uri);
       if (!isRealDocumentUri(d.uri)) {
         diags.delete(d.uri);
         return;
@@ -1579,8 +1697,8 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       else if (diags.has(d.uri)) diags.delete(d.uri);
     }),
     vscode.workspace.onDidCloseTextDocument((d) => {
-      const prev = diagTimers.get(d.uri.toString());
-      if (prev) { clearTimeout(prev); diagTimers.delete(d.uri.toString()); }
+      const prev = diagTimers.get(canonicalUriString(d.uri));
+      if (prev) { clearTimeout(prev); diagTimers.delete(canonicalUriString(d.uri)); }
       const scope = vscode.workspace.getConfiguration('opencss', d.uri).get<string>('diagnostics.scope', 'open');
       // Always clear untitled and markup docs (only file-backed stylesheets participate in workspace sweeps)
       if (scope !== 'workspace' || d.uri.scheme !== 'file' || !isStyleLanguage(d.languageId)) {
@@ -1589,12 +1707,18 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }),
     vscode.workspace.onDidDeleteFiles((e) => {
       sweepGen++;
-      for (const uri of e.files) deleteDiagsUnderUri(uri);
+      for (const uri of e.files) {
+        deleteDiagsUnderUri(diags, uri);
+        deleteDiagsUnderUri(deadDiags, uri);
+      }
       refreshOpenDiagnostics();
     }),
     vscode.workspace.onDidRenameFiles((e) => {
       sweepGen++;
-      for (const { oldUri } of e.files) deleteDiagsUnderUri(oldUri);
+      for (const { oldUri } of e.files) {
+        deleteDiagsUnderUri(diags, oldUri);
+        deleteDiagsUnderUri(deadDiags, oldUri);
+      }
       refreshOpenDiagnostics();
     }),
     vscode.workspace.onDidCreateFiles(() => {

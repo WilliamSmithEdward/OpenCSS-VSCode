@@ -54,16 +54,17 @@ dependencies, no account, no telemetry, and no paid tier.
 - **Conservative Diagnostics, Dead-Code Auditing & Refactorings**: Syntax checks,
   `@property` and `calc()` structural validation, Baseline target gating
   (`widely-available`, `newly-available`, `latest`), conservative semantic and
-  cross-stack dead-code checks (`unknown-property`, `unknown-at-rule`,
-  `unknown-pseudo`, `unknown-custom-property`, `invalid-hex-color`,
-  `duplicate-property`, `empty-ruleset`, `ineffective-property`,
-  `unused-symbol` including CSS Module classes, opt-in `unused-selector` and
-  `unused-custom-property`, `broken-import`, `zero-unit`, `shorthand-override`,
-  `deprecated-property`, `unknown-keyframe`, `low-contrast`, `important-usage`
-  with `/* opencss-ignore-next-line */` and per-rule severity overrides),
-  **Audit Dead CSS Across Workspace** command, Concentric and alphabetical
-  property sorting, color format conversion, extract to `--custom-property`,
-  shorthand combining, and `@import` / `@use` organizing.
+  cross-stack dead-code checks surfaced directly in the Problems pane
+  (`unknown-property`, `unknown-at-rule`, `unknown-pseudo`,
+  `unknown-custom-property`, `invalid-hex-color`, `duplicate-property`,
+  `empty-ruleset`, `ineffective-property`, `unused-symbol` including CSS Module
+  classes, `unused-selector`, `unused-custom-property`, `broken-import`,
+  `zero-unit`, `shorthand-override`, `deprecated-property`, `unknown-keyframe`,
+  `low-contrast`, `important-usage` with `/* opencss-ignore-next-line */` and
+  per-rule severity overrides), **Audit Dead CSS Across Workspace** command,
+  Concentric and alphabetical property sorting, color format conversion,
+  extract to `--custom-property`, shorthand combining, and `@import` / `@use`
+  organizing.
 - **Token-Verified Formatting & External Tools**: Built-in CSS/SCSS/Less
   formatter that verifies exact token-stream equivalence before emitting edits,
   plus optional Stylelint, Prettier, and Biome integration (trusted workspaces

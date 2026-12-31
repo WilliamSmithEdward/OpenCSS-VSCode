@@ -53,10 +53,10 @@ export const DIAGNOSTIC_CODES: readonly ProblemCode[] = [
   'unused-selector',
 ] as const;
 
-const DEFAULT_SEVERITY: Readonly<Record<ProblemCode, Severity>> = {
+export const DEFAULT_SEVERITY: Readonly<Record<ProblemCode, Severity>> = {
   'unknown-property': 'warning',
   'duplicate-property': 'warning',
-  'empty-ruleset': 'hint',
+  'empty-ruleset': 'warning',
   'zero-unit': 'hint',
   'shorthand-override': 'warning',
   'deprecated-property': 'hint',
@@ -64,13 +64,13 @@ const DEFAULT_SEVERITY: Readonly<Record<ProblemCode, Severity>> = {
   'low-contrast': 'info',
   'important-usage': 'off',
   'invalid-hex-color': 'warning',
-  'ineffective-property': 'hint',
+  'ineffective-property': 'warning',
   'unknown-at-rule': 'warning',
   'unknown-pseudo': 'warning',
   'unknown-custom-property': 'hint',
-  'unused-symbol': 'hint',
-  'unused-custom-property': 'off',
-  'unused-selector': 'off',
+  'unused-symbol': 'warning',
+  'unused-custom-property': 'info',
+  'unused-selector': 'info',
 };
 
 export interface Problem {
@@ -102,15 +102,19 @@ export type UnusedCheckKind =
 export interface CheckOptions {
   problems?: boolean;
   severityOverrides?: Readonly<Record<string, Severity>>;
+  /** Optional URI of the document being checked (preferred when resolving custom properties and $tokens). */
+  docUri?: string;
   /** True once workspace indexing has finished (gates conservative workspace-wide checks). */
   workspaceIndexed?: boolean;
-  /** Optional O(1) workspace reference check (Bloom-filter backed) for dead-code detection. */
+  /** True when workspace markup/script indexing completed with >= 1 code file and without truncation. */
+  hasCompleteCodeIndex?: boolean;
+  /** Optional O(1) workspace reference check (WordIndex-backed) for dead-code detection. */
   isSymbolUsed?: (kind: UnusedCheckKind, name: string) => boolean;
   /** True when the current stylesheet is a CSS Module (`*.module.css` / `*.module.scss` / `*.module.less`). */
   isCssModule?: boolean;
-  /** Optional O(1) Bloom-filter check across workspace HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS files. */
+  /** Optional O(1) WordIndex check across workspace HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS files. */
   isCodeWordUsed?: (word: string) => boolean;
-  /** Optional O(1) Bloom-filter check across *other* indexed workspace stylesheets (excluding current file). */
+  /** Optional O(1) WordIndex check across *other* indexed workspace stylesheets (excluding current file). */
   isWordInOtherStylesheets?: (word: string) => boolean;
 }
 
@@ -247,7 +251,14 @@ export function checkDoc(
   const ignores = starts ? buildIgnoreMap(comments, starts) : undefined;
   const overrides = options.severityOverrides ?? {};
   const hasKeyframes = index.hasKind('keyframes');
-  const checkGlobalSelectors = (overrides['unused-selector'] ?? DEFAULT_SEVERITY['unused-selector']) !== 'off';
+  const explicitUnusedSelector = Object.hasOwn(overrides, 'unused-selector');
+  const explicitUnusedCustomProp = Object.hasOwn(overrides, 'unused-custom-property');
+  const checkGlobalSelectors = explicitUnusedSelector
+    ? overrides['unused-selector'] !== 'off'
+    : DEFAULT_SEVERITY['unused-selector'] !== 'off' && Boolean(options.hasCompleteCodeIndex);
+  const checkUnusedCustomProps = explicitUnusedCustomProp
+    ? overrides['unused-custom-property'] !== 'off'
+    : DEFAULT_SEVERITY['unused-custom-property'] !== 'off' && Boolean(options.hasCompleteCodeIndex);
   const reportedDeadSelectors = new Set<string>();
   let cachedCommentless: string | undefined;
   const commentlessTailAfter = (offset: number): string => {
@@ -428,13 +439,22 @@ export function checkDoc(
     return false;
   }
 
-  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0, inGlobal = false): void {
+  function checkBlock(
+    stmts: readonly Statement[],
+    parentAt?: string,
+    nestedPropPrefix?: string,
+    depth = 0,
+    inGlobal = false,
+    inheritedContrastIgnored = false,
+    inDarkContext = false,
+  ): void {
     if (depth > 128) return;
     const seenProps = new Map<string, Declaration>();
     const siblingRuleProps = new Map<string, Map<string, Declaration>>();
     let fgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
     let bgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
     let hasAtHelper = false;
+    let contrastIgnored = inheritedContrastIgnored;
 
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
@@ -453,13 +473,16 @@ export function checkDoc(
             }
           }
         }
-        // Cross-stack dead selector checks: CSS Module classes (enabled by default) & global classes/IDs (opt-in)
-        if (!inGlobal && options.isCodeWordUsed && (options.isCssModule || checkGlobalSelectors) && !stmt.selector.includes('#{') && !stmt.selector.includes('@{')) {
+        // Cross-stack dead selector checks: CSS Module classes & global classes/IDs
+        const canCheckCssModule = Boolean(options.isCssModule && options.hasCompleteCodeIndex !== false);
+        if (!inGlobal && options.isCodeWordUsed && (canCheckCssModule || checkGlobalSelectors) && !stmt.selector.includes('#{') && !stmt.selector.includes('@{')) {
           const maskedSel = maskGlobalAndBrackets(stmt.selector);
           if (maskedSel.includes('.')) {
             CLASS_SELECTOR_RE.lastIndex = 0;
             let cm: RegExpExecArray | null;
             while ((cm = CLASS_SELECTOR_RE.exec(maskedSel)) !== null) {
+              // Skip utility-escaped class prefixes like `.w-1\/2` or `.sm\:flex`
+              if (maskedSel[cm.index + cm[0].length] === '\\') continue;
               const clsName = cm[1];
               const dedupKey = `.${clsName}`;
               if (reportedDeadSelectors.has(dedupKey)) continue;
@@ -481,6 +504,7 @@ export function checkDoc(
             ID_SELECTOR_RE.lastIndex = 0;
             let im: RegExpExecArray | null;
             while ((im = ID_SELECTOR_RE.exec(maskedSel)) !== null) {
+              if (maskedSel[im.index + im[0].length] === '\\') continue;
               const idName = im[1];
               const dedupKey = `#${idName}`;
               if (reportedDeadSelectors.has(dedupKey)) continue;
@@ -532,7 +556,7 @@ export function checkDoc(
               prevMap.set(p, child);
             }
           }
-          checkBlock(stmt.body, parentAt, undefined, depth + 1, childInGlobal);
+          checkBlock(stmt.body, parentAt, undefined, depth + 1, childInGlobal, contrastIgnored, inDarkContext);
         }
         continue;
       }
@@ -541,6 +565,12 @@ export function checkDoc(
         checkAtRuleName(stmt);
         if (stmt.name === 'apply' || stmt.name === 'include' || stmt.name === 'parent' || stmt.name === 'extend') {
           hasAtHelper = true;
+        }
+        if (
+          ast.dialect === 'starfall' &&
+          (stmt.name === 'contrast-ignore' || (stmt.name === 'contrast-role' && /\bnon-text\b/i.test(stmt.prelude)))
+        ) {
+          contrastIgnored = true;
         }
         if (stmt.body !== undefined && stmt.body.length === 0 && EMPTY_WRAPPER_AT_RULES.has(stmt.name)) {
           emit('empty-ruleset', `Empty @${stmt.name} block`, stmt.nameSpan.start, Math.max(stmt.nameSpan.end, stmt.preludeSpan.end), undefined, true);
@@ -614,7 +644,8 @@ export function checkDoc(
           }
         }
         if (stmt.body) {
-          checkBlock(stmt.body, stmt.name, undefined, depth + 1, inGlobal);
+          const childDark = inDarkContext || stmt.name === 'dark' || (stmt.name === 'theme' && /\bdark\b/i.test(stmt.prelude));
+          checkBlock(stmt.body, stmt.name, undefined, depth + 1, inGlobal, contrastIgnored, childDark);
         }
         continue;
       }
@@ -632,7 +663,7 @@ export function checkDoc(
       const isLegacyHack = rawProp.startsWith('_') || rawProp.startsWith('*') || rawProp.startsWith('&');
 
       if (stmt.nestedBody) {
-        checkBlock(stmt.nestedBody, parentAt, prop, depth + 1);
+        checkBlock(stmt.nestedBody, parentAt, prop, depth + 1, inGlobal, contrastIgnored, inDarkContext);
         continue;
       }
 
@@ -692,8 +723,16 @@ export function checkDoc(
         emit('important-usage', 'Avoid !important where cascade layers or specificity can be used', stmt.importantSpan.start, stmt.importantSpan.end);
       }
 
-      // Unused custom property check (opt-in via `unused-custom-property`, cross-checked against markup/JS/TS when available)
-      if (isCustom && options.isSymbolUsed && !options.isSymbolUsed('custom-property', rawProp) && !(options.isCodeWordUsed?.(rawProp) ?? false)) {
+      // Unused custom property check (cross-checked against stylesheets and markup/JS/TS; skips runtime `--sf-*` / `--vscode-*` hooks)
+      if (
+        isCustom &&
+        checkUnusedCustomProps &&
+        !rawProp.startsWith('--sf-') &&
+        !rawProp.startsWith('--vscode-') &&
+        options.isSymbolUsed &&
+        !options.isSymbolUsed('custom-property', rawProp) &&
+        !(options.isCodeWordUsed?.(rawProp) ?? false)
+      ) {
         emit('unused-custom-property', `Custom property '${rawProp}' appears unused in the workspace`, stmt.propertySpan.start, stmt.propertySpan.end, undefined, true);
       }
 
@@ -758,16 +797,25 @@ export function checkDoc(
         if (!parsed) {
           const vm = /^var\(\s*(--[a-zA-Z0-9_-]+)/.exec(trimmedVal);
           if (vm) {
-            const res = index.resolveCustomProperty(vm[1]);
+            const res = index.resolveCustomProperty(vm[1], options.docUri);
             if (res.resolvedValue) parsed = parseColor(res.resolvedValue);
           } else if (/^\$[a-zA-Z0-9_.-]+$/.test(trimmedVal)) {
-            const sym = index.find('scss-var', trimmedVal)[0];
+            const syms = index.find('scss-var', trimmedVal);
+            const matchesDark = (ctx?: string): boolean => Boolean(ctx && /@theme\s+dark\b|@dark\b/i.test(ctx));
+            const sym = (options.docUri ? syms.find((s) => s.uri === options.docUri && matchesDark(s.context) === inDarkContext) : undefined)
+              ?? syms.find((s) => s.context?.includes('@theme') && matchesDark(s.context) === inDarkContext)
+              ?? (options.docUri ? syms.find((s) => s.uri === options.docUri) : undefined)
+              ?? syms[0];
             if (sym?.value) parsed = parseColor(sym.value);
           }
         }
         if (parsed) {
           if (prop === 'color' && parsed.a > 0.01) fgColor = { decl: stmt, color: parsed };
           else if ((prop === 'background-color' || prop === 'background') && parsed.a >= 0.99) bgColor = { decl: stmt, color: parsed };
+        } else {
+          // A later non-static override (e.g. `color: currentColor` or `background: linear-gradient(...)`) invalidates earlier literal
+          if (prop === 'color') fgColor = undefined;
+          else if (prop === 'background-color' || prop === 'background') bgColor = undefined;
         }
       }
     }
@@ -852,7 +900,7 @@ export function checkDoc(
       }
     }
 
-    if (fgColor && bgColor) {
+    if (!contrastIgnored && fgColor && bgColor) {
       const ratio = contrastRatio(fgColor.color, bgColor.color);
       if (ratio < 4.5) {
         const rating = wcagRating(ratio);

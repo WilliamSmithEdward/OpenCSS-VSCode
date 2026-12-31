@@ -19,7 +19,7 @@ import { countWordOccurrencesAtLeast, maskSpans, wordFilter, WordIndex } from '.
 const SUPPORTED_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const STYLE_EXT_RE = /\.(?:css|scss|less|pcss|postcss|sf)$/i;
-const MARKUP_EXT_RE = /\.(?:html?|jsx|tsx|vue|svelte|astro|twig|php|js|mjs|cjs|ts|mts|cts)$/i;
+const MARKUP_EXT_RE = /\.(?:html?|jsx|tsx|vue|svelte|astro|twig|php|js|mjs|cjs|ts|mts|cts|mdx|svg|hbs|handlebars|ejs|njk|erb|cshtml|razor|pug|liquid)$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt', 'coverage', '.vscode-test']);
 const MAX_FILES = 2000;
 const MAX_MARKUP_FILES = 4000;
@@ -158,6 +158,11 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
   private readonly codeWordIndex = new WordIndex();
   private readonly rootLabels: readonly string[];
   private lastScanMs = 0;
+  private codeTruncated = false;
+
+  get hasCompleteCodeIndex(): boolean {
+    return !this.codeTruncated && this.codeWordIndex.size > 0;
+  }
 
   constructor(
     readonly roots: readonly string[],
@@ -356,6 +361,7 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
     for (let i = 0; i < this.roots.length; i++) {
       walkDir(i, this.roots[i], this.roots[i], 0);
     }
+    this.codeTruncated = markupCount >= MAX_MARKUP_FILES;
 
     for (const uri of [...this.docs.keys()]) {
       if (!seenStyleUris.has(uri)) {
