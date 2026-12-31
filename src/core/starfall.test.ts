@@ -445,5 +445,26 @@ describe('StarfallCSS integration', () => {
     const slotHover = service.hover(doc, v18Src.indexOf('@slot header') + 7);
     expect(slotHover?.markdown).toContain('@layer sf.slots');
     expect(slotHover?.markdown).toContain('@scope ([data-sf~="deck"])');
+
+    // Resolved @theme color previews on `data-sf` color utilities (`bg:primary/15`, `border:accent`)
+    const themeDoc = openDoc('file:///app/t.sf.css', SAMPLE_SF);
+    index.set(themeDoc.info);
+    const themeUtilTokens = parseDataSfTokens('bg:primary/15 border:accent', 0);
+    expect(explainDataSfToken(themeUtilTokens[0], index).detail).toContain('#10b981');
+    expect(explainDataSfToken(themeUtilTokens[1], index).detail).toContain('#38bdf8');
+
+    // Twig, PHP, JSX expression, and `sf(...)` WCAG contrast scanner
+    const twigBad = `{{ form_widget(f, { attr: { 'data-sf': 'ui-btn | bg:primary text:white' } }) }}`;
+    const phpBad = `$opts = ['data-sf' => 'ui-btn | bg:primary text:white'];`;
+    const jsxBad = `<button data-sf={'ui-btn | bg:primary text:white'}>Bad</button>`;
+    const sfCallBad = `const cls = sf('ui-btn | bg:primary text:white');`;
+    expect(findAllDataSfContrastIssues(twigBad)).toHaveLength(1);
+    expect(findAllDataSfContrastIssues(phpBad)).toHaveLength(1);
+    expect(findAllDataSfContrastIssues(jsxBad)).toHaveLength(1);
+    expect(findAllDataSfContrastIssues(sfCallBad)).toHaveLength(1);
+
+    // Service.references finds `@interface` definition + `implements` usages
+    const ifaceRefs = service.references(doc, v18Src.indexOf('scroll-pane') + 2, () => [doc]);
+    expect(ifaceRefs.length).toBeGreaterThanOrEqual(2);
   });
 });

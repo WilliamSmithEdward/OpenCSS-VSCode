@@ -224,10 +224,7 @@ export function checkDoc(
     out.push({ code, severity: sev, message, start, end, suggestion, unnecessary });
   };
 
-  function checkSelectorPseudos(rule: Rule): void {
-    const raw = src.slice(rule.selectorSpan.start, rule.selectorSpan.end);
-    if (!raw.includes(':') || raw.length > 8_192) return;
-    // Mask [...] attribute selectors and SCSS/Less interpolations so colons inside strings/attrs are skipped
+  function maskBracketsAndStrings(raw: string): string {
     let masked = '';
     let bracket = 0;
     let inQuote: string | undefined;
@@ -244,6 +241,14 @@ export function checkDoc(
       if (ch === ']') { if (bracket > 0) bracket--; masked += ' '; continue; }
       masked += bracket > 0 ? ' ' : ch;
     }
+    return masked;
+  }
+
+  function checkSelectorPseudos(rule: Rule): void {
+    const raw = src.slice(rule.selectorSpan.start, rule.selectorSpan.end);
+    if (!raw.includes(':') || raw.length > 8_192) return;
+    // Mask [...] attribute selectors and quoted strings so colons inside strings/attrs are skipped
+    const masked = maskBracketsAndStrings(raw);
     PSEUDO_SCAN_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = PSEUDO_SCAN_RE.exec(masked)) !== null) {
@@ -320,6 +325,19 @@ export function checkDoc(
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
         checkSelectorPseudos(stmt);
+        if (ast.dialect === 'scss' && options.isSymbolUsed && stmt.selector.includes('%')) {
+          const maskedSel = maskBracketsAndStrings(stmt.selector);
+          const phRe = /(?:^|[\s,>+~(])(%[a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+          let pm: RegExpExecArray | null;
+          while ((pm = phRe.exec(maskedSel)) !== null) {
+            const phName = pm[1];
+            if (!options.isSymbolUsed('scss-placeholder', phName)) {
+              const offsetInMatch = pm[0].lastIndexOf('%');
+              const start = stmt.selectorSpan.start + pm.index + offsetInMatch;
+              emit('unused-symbol', `SCSS placeholder '${phName}' appears unused in the workspace`, start, start + phName.length, undefined, true);
+            }
+          }
+        }
         if (stmt.body.length === 0) {
           if (ast.dialect !== 'starfall') {
             emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end, undefined, true);

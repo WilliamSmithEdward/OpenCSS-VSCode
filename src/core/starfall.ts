@@ -747,13 +747,32 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
     };
   }
 
+const COLOR_UTIL_PREFIXES = new Set([
+  'bg', 'fg', 'color', 'text', 'border', 'border-t', 'border-r', 'border-b', 'border-l',
+  'border-x', 'border-y', 'border-s', 'border-e', 'ring', 'outline', 'accent', 'caret', 'from', 'via', 'to', 'glow',
+]);
+
+function resolveThemeColorSuffix(tokenBase: string, index: Index): string {
+  const colonIdx = tokenBase.indexOf(':');
+  if (colonIdx <= 0) return '';
+  const prefix = tokenBase.slice(0, colonIdx);
+  if (!COLOR_UTIL_PREFIXES.has(prefix)) return '';
+  const rawVal = tokenBase.slice(colonIdx + 1);
+  const slashIdx = rawVal.indexOf('/');
+  const colorName = (slashIdx > 0 ? rawVal.slice(0, slashIdx) : rawVal).trim();
+  if (!colorName || colorName.startsWith('[')) return '';
+  const sym = index.find('scss-var', `$color.${colorName}`)[0];
+  return sym?.value ? formatColorSuffix(sym.value) : '';
+}
+
   // 3. Canonical utility exact match
   const exactUtil = STARFALL_UTILITY_MAP.get(tok.base);
   if (exactUtil) {
+    const colorNote = resolveThemeColorSuffix(tok.base, index);
     return {
       token: tok.raw,
       layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
-      detail: `${exactUtil.category} utility: \`${exactUtil.css}\`${modNote}`,
+      detail: `${exactUtil.category} utility: \`${exactUtil.css}\`${modNote}${colorNote}`,
     };
   }
 
@@ -764,10 +783,11 @@ export function explainDataSfToken(tok: DataSfToken, index: Index): ExplainedSta
     const rawVal = tok.base.slice(colonIdx + 1);
     const val = rawVal.startsWith('[') && rawVal.endsWith(']') ? expandArbitraryCss(rawVal.slice(1, -1)) : rawVal;
     if (Object.hasOwn(UTILITY_PREFIX_HINTS, prefix)) {
+      const colorNote = resolveThemeColorSuffix(tok.base, index);
       return {
         token: tok.raw,
         layer: tok.isOverride ? 'sf.overrides' : tok.modifiers.length > 0 ? 'sf.states' : 'sf.utilities',
-        detail: `Utility \`${UTILITY_PREFIX_HINTS[prefix]}\` = \`${val}\`${modNote}`,
+        detail: `Utility \`${UTILITY_PREFIX_HINTS[prefix]}\` = \`${val}\`${modNote}${colorNote}`,
       };
     }
   }
@@ -813,22 +833,35 @@ export function findDataSfContrastIssue(attrValue: string, attrValueStart: numbe
   return undefined;
 }
 
-const DATA_SF_DIAG_RE = /\bdata-sf\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const DATA_SF_DIAG_RE = /\bdata-sf\s*=\s*(?:\{\s*)?(?:"([^"]*)"|'([^']*)')/g;
+const DATA_SF_KEYED_DIAG_RE = /['"]data-sf['"]\s*(?::|=>)\s*(?:"([^"]*)"|'([^']*)')/g;
+const SF_CALL_DIAG_RE = /\bsf\s*\(\s*(?:"([^"]*)"|'([^']*)')/g;
 
-/** Finds all `bg:primary` + `text:white` WCAG 2.1 AA contrast issues across static `data-sf` attributes in a markup file. */
+/** Finds all `bg:primary` + `text:white` WCAG 2.1 AA contrast issues across `data-sf` attributes, JSX `data-sf={'...'}`, Twig/PHP keyed `'data-sf'` entries, and `sf('...')` calls. */
 export function findAllDataSfContrastIssues(src: string): { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] {
-  if (src.length > 2_000_000 || !src.includes('data-sf') || !src.includes('bg:primary')) return [];
+  if (src.length > 2_000_000 || !src.includes('bg:primary') || !src.includes('text:white')) return [];
   const out: { bgSpan: { start: number; end: number }; textSpan: { start: number; end: number } }[] = [];
-  DATA_SF_DIAG_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = DATA_SF_DIAG_RE.exec(src)) !== null) {
-    if (out.length >= 200) break;
-    const content = m[1] ?? m[2] ?? '';
-    if (!content.includes('bg:primary') || !content.includes('text:white')) continue;
-    const quoteIdx = m[1] !== undefined ? m[0].indexOf('"') : m[0].indexOf("'");
-    const contentStart = m.index + quoteIdx + 1;
-    const issue = findDataSfContrastIssue(content, contentStart);
-    if (issue) out.push(issue);
+  const regexes: RegExp[] = [];
+  if (src.includes('data-sf')) regexes.push(DATA_SF_DIAG_RE, DATA_SF_KEYED_DIAG_RE);
+  if (src.includes('sf(') || src.includes('sf (')) regexes.push(SF_CALL_DIAG_RE);
+  for (const re of regexes) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src)) !== null) {
+      if (out.length >= 200) break;
+      const content = m[1] ?? m[2] ?? '';
+      if (!content.includes('bg:primary') || !content.includes('text:white')) continue;
+      let contentStart: number;
+      if (re === DATA_SF_KEYED_DIAG_RE) {
+        const sep = /['"]\s*(?::|=>)\s*["']/.exec(m[0]);
+        contentStart = m.index + (sep ? sep.index + sep[0].length : 0);
+      } else {
+        const quoteIdx = m[1] !== undefined ? m[0].indexOf('"') : m[0].indexOf("'");
+        contentStart = m.index + quoteIdx + 1;
+      }
+      const issue = findDataSfContrastIssue(content, contentStart);
+      if (issue) out.push(issue);
+    }
   }
   return out;
 }

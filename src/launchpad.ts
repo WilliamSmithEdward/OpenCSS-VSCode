@@ -75,6 +75,13 @@ const ACTIONS: readonly ActionRow[] = [
   },
   {
     kind: 'action',
+    label: 'Copy MCP Server Configuration',
+    tip: 'Copy the OpenCSS MCP server configuration JSON for external AI agents.',
+    icon: 'plug',
+    command: 'opencss.copyMcpConfig',
+  },
+  {
+    kind: 'action',
     label: 'OpenCSS Settings',
     tip: 'Open the native-themed OpenCSS Settings page.',
     icon: 'gear',

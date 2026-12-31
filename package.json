@@ -20,7 +20,7 @@
     "theme": "dark"
   },
   "engines": {
-    "vscode": "^1.95.0"
+    "vscode": "^1.102.0"
   },
   "categories": [
     "Programming Languages",
@@ -43,7 +43,8 @@
     "specificity",
     "design-tokens",
     "wcag",
-    "starfallcss"
+    "starfallcss",
+    "mcp"
   ],
   "main": "./out/extension.js",
   "l10n": "./l10n",
@@ -60,7 +61,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "All language analysis, navigation, color picking, specificity, formatting, and Design Tokens Explorer work in an untrusted workspace. External Stylelint, Prettier, Biome, and Lightning CSS commands are disabled there.",
+      "description": "All language analysis, navigation, color picking, specificity, formatting, Design Tokens Explorer, and the read-only workspace-confined MCP server work in an untrusted workspace. External Stylelint, Prettier, Biome, Lightning CSS, and StarfallCSS CLI commands are disabled there.",
       "restrictedConfigurations": [
         "opencss.stylelint.command",
         "opencss.prettier.command",
@@ -71,6 +72,12 @@
     }
   },
   "contributes": {
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "opencss.mcpServer",
+        "label": "OpenCSS"
+      }
+    ],
     "languages": [
       {
         "id": "css",
@@ -225,6 +232,12 @@
         "category": "OpenCSS",
         "icon": "$(checklist)",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "opencss.copyMcpConfig",
+        "title": "%commands.copyMcpConfig.title%",
+        "category": "OpenCSS",
+        "icon": "$(plug)"
       },
       {
         "command": "opencss.copySelector",
@@ -614,6 +627,13 @@
             "scope": "resource",
             "default": false,
             "description": "%configuration.Tools.starfallStrict.description%"
+          },
+          "opencss.mcp.enable": {
+            "type": "boolean",
+            "order": 8,
+            "scope": "window",
+            "default": true,
+            "description": "%configuration.Tools.mcpEnable.description%"
           }
         }
       }
@@ -638,13 +658,13 @@
     "@azure/identity": {
       "@azure/msal-node": "7.1.1"
     },
-    "glob": "14.0.6",
+    "glob": "15.0.20",
     "minimatch": "11.0.31"
   },
   "devDependencies": {
     "@types/mocha": "10.0.10",
     "@types/node": "22.20.8",
-    "@types/vscode": "1.95.0",
+    "@types/vscode": "1.102.0",
     "@vscode/test-cli": "0.0.16",
     "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",

@@ -74,7 +74,7 @@ export const SECTIONS: Section[] = [
         label: 'Index Exclude Globs',
         description: 'Comma-separated glob patterns excluded from workspace indexing.',
         type: 'stringArray',
-        defaultValue: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**', '**/.next/**', '**/.nuxt/**', '**/coverage/**', '**/*.min.css'],
+        defaultValue: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**', '**/public/assets/**', '**/public/build/**', '**/public/bundles/**', '**/.next/**', '**/.nuxt/**', '**/coverage/**', '**/*.min.css'],
         placeholder: '**/vendor/**',
       },
       {
@@ -82,7 +82,7 @@ export const SECTIONS: Section[] = [
         label: 'Diagnostics Exclude Globs',
         description: 'Comma-separated glob patterns excluded from diagnostics (still indexed for navigation).',
         type: 'stringArray',
-        defaultValue: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/*.min.css'],
+        defaultValue: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/public/assets/**', '**/public/build/**', '**/public/bundles/**', '**/*.min.css'],
         placeholder: '**/*.generated.css',
       },
     ],
@@ -161,8 +161,8 @@ export const SECTIONS: Section[] = [
   },
   {
     id: 'tools',
-    title: 'External Tools (Trusted Workspaces)',
-    subtitle: 'Optional Stylelint, Prettier, Biome, and Lightning CSS CLI integration.',
+    title: 'External Tools & MCP Server',
+    subtitle: 'Optional Stylelint, Prettier, Biome, Lightning CSS, and StarfallCSS CLI integration (trusted workspaces), plus the built-in MCP server.',
     items: [
       {
         key: 'stylelint.run',
@@ -175,6 +175,7 @@ export const SECTIONS: Section[] = [
       { key: 'stylelint.command', label: 'Stylelint Command Override', description: 'Custom Stylelint CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'stylelint' },
       { key: 'prettier.command', label: 'Prettier Command Override', description: 'Custom Prettier CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'prettier' },
       { key: 'biome.command', label: 'Biome Command Override', description: 'Custom Biome CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'biome' },
+      { key: 'lightningcss.command', label: 'Lightning CSS Command Override', description: 'Custom Lightning CSS CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'lightningcss' },
       {
         key: 'starfall.check',
         label: 'StarfallCSS CLI Check',
@@ -184,6 +185,8 @@ export const SECTIONS: Section[] = [
         options: [{ value: 'never', label: 'Never (Manual Only)' }, { value: 'onSave', label: 'On Save' }],
       },
       { key: 'starfall.command', label: 'StarfallCSS Command Override', description: 'Custom StarfallCSS CLI command (trusted workspaces only).', type: 'string', defaultValue: '', placeholder: 'starfall' },
+      { key: 'starfall.strict', label: 'StarfallCSS Strict Check Mode', description: 'Pass --strict to starfall check (treat warnings as errors).', type: 'boolean', defaultValue: false },
+      { key: 'mcp.enable', label: 'Built-in MCP Server (AI Agents)', description: 'Expose OpenCSS Model Context Protocol (MCP) tools, resources, and prompts to VS Code AI agents.', type: 'boolean', defaultValue: true },
     ],
   },
 ];
@@ -201,7 +204,7 @@ function snapshotValues(): Record<string, unknown> {
 
 function renderHtml(nonce: string, cspSource: string): string {
   const schemaJson = JSON.stringify(SECTIONS).replace(/</g, '\\u003c');
-  const codesJson = JSON.stringify(DIAGNOSTIC_CODES).replace(/</g, '\\u003c');
+  const codesJson = JSON.stringify([...DIAGNOSTIC_CODES, 'broken-import']).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

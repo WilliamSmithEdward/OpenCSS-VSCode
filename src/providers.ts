@@ -326,7 +326,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     diags.set(uri, items);
   };
 
-  const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade']);
+  const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade', 'javascript', 'typescript']);
   const computeMarkupDiagnostics = (document: vscode.TextDocument): void => {
     if (disposed || !MARKUP_DIAG_LANGS.has(document.languageId)) return;
     if (!isRealDocumentUri(document.uri)) {

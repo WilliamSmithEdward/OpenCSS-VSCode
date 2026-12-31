@@ -1,6 +1,7 @@
 # Exclude everything, then allow what ships.
 **
 !out/extension.js
+!out/mcp-server.js
 !snippets/**
 !assets/**
 !package.json
