@@ -61,7 +61,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "All language analysis, navigation, color picking, specificity, formatting, and Design Tokens Explorer work in an untrusted workspace. External Stylelint, Prettier, Biome, and Lightning CSS commands are disabled there.",
+      "description": "All language analysis, navigation, color picking, specificity, formatting, Design Tokens Explorer, and the read-only workspace-confined MCP server work in an untrusted workspace. External Stylelint, Prettier, Biome, Lightning CSS, and StarfallCSS CLI commands are disabled there.",
       "restrictedConfigurations": [
         "opencss.stylelint.command",
         "opencss.prettier.command",

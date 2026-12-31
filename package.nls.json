@@ -1,6 +1,6 @@
 {
   "displayName": "OpenCSS",
-  "description": "Fast, MIT-licensed CSS, SCSS, Less, CSS Modules, PostCSS, and Tailwind CSS language intelligence, Design Tokens Explorer, CSS Color 4 picker, specificity calculator, and formatter with zero runtime dependencies.",
+  "description": "Zero-dependency CSS, SCSS, Less, PostCSS, Tailwind, and StarfallCSS language intelligence, Color 4 picker, specificity, dead-code linting, formatter, and built-in MCP server.",
   "viewsContainers.activitybar.opencss.title": "OpenCSS",
   "views.opencss.tokens.name": "Design Tokens & Symbols",
   "views.opencss.launchpad.name": "Launchpad",
@@ -52,7 +52,7 @@
   "configuration.Hints.codeLensReferences.description": "Show reference count CodeLenses on custom properties, @keyframes, and SCSS mixins/functions.",
   "configuration.Hints.codeLensSpecificity.description": "Show Selectors Level 4 specificity CodeLenses above CSS rule selectors.",
   "configuration.Hints.todoKeywords.description": "Comment keywords highlighted in the editor and scrollbar.",
-  "configuration.Tools.title": "External Tools (Trusted Workspaces)",
+  "configuration.Tools.title": "External Tools & MCP Server",
   "configuration.Tools.stylelintRun.description": "When to run the project's Stylelint analyzer.",
   "configuration.Tools.stylelintCommand.description": "Custom Stylelint command override (trusted workspaces only).",
   "configuration.Tools.prettierCommand.description": "Custom Prettier command override (trusted workspaces only).",

@@ -9,7 +9,7 @@ import { parseColor } from './core/color';
 import type { CssSymbol, CssSymbolKind } from './core/symbols';
 import { rangeOf, type Workspace } from './workspace';
 
-type GroupId = 'custom-property' | 'sf-template' | 'sf-interface' | 'sf-macro' | 'layer' | 'keyframes' | 'container' | 'scss-var' | 'scss-mixin' | 'scss-function' | 'less-var';
+type GroupId = 'custom-property' | 'sf-template' | 'sf-interface' | 'sf-macro' | 'layer' | 'keyframes' | 'container' | 'scss-var' | 'scss-mixin' | 'scss-function' | 'scss-placeholder' | 'less-var';
 
 interface GroupNode {
   nodeKind: 'group';
@@ -33,9 +33,10 @@ const GROUPS: readonly GroupNode[] = [
   { nodeKind: 'group', id: 'layer', label: 'Cascade Layers (@layer)', icon: 'layers' },
   { nodeKind: 'group', id: 'keyframes', label: 'Animations (@keyframes)', icon: 'play-circle' },
   { nodeKind: 'group', id: 'container', label: 'Containers (@container)', icon: 'layout' },
-  { nodeKind: 'group', id: 'scss-var', label: 'SCSS Variables ($*)', icon: 'symbol-constant' },
+  { nodeKind: 'group', id: 'scss-var', label: 'SCSS & Starfall Variables ($*)', icon: 'symbol-constant' },
   { nodeKind: 'group', id: 'scss-mixin', label: 'SCSS Mixins (@mixin)', icon: 'symbol-method' },
   { nodeKind: 'group', id: 'scss-function', label: 'SCSS Functions (@function)', icon: 'symbol-function' },
+  { nodeKind: 'group', id: 'scss-placeholder', label: 'SCSS Placeholders (%*)', icon: 'symbol-class' },
   { nodeKind: 'group', id: 'less-var', label: 'Less Variables (@*)', icon: 'symbol-constant' },
 ];
 

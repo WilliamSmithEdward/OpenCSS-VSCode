@@ -12,9 +12,9 @@
 Fast, MIT-licensed CSS, SCSS, Less, CSS Modules, PostCSS, Tailwind CSS, and
 [StarfallCSS](https://williamsmithedward.github.io/StarfallCSS/) language
 intelligence, Design Tokens Explorer, CSS Color 4 picker, specificity
-calculator, Baseline compatibility checker, and token-verified formatter for
-VS Code, with zero third-party runtime dependencies, no account, no telemetry,
-and no paid tier.
+calculator, Baseline compatibility and dead-code linting, token-verified
+formatter, and built-in MCP server for VS Code, with zero third-party runtime
+dependencies, no account, no telemetry, and no paid tier.
 
 ## Features
 
@@ -47,18 +47,21 @@ and no paid tier.
   Find All References, Go to Definition, Outline, fuzzy Workspace Symbols,
   Document Links, Folding, Smart Select, TODO highlights, and safe cross-file
   Rename.
-- **HTML / JSX / TSX / Vue / Svelte / Astro Adjacency**: Instant CSS class and
-  `var(--token)` completion, hover preview, and Go to Definition straight from
-  `class` / `className` and inline `style` attributes in markup files.
-- **Conservative Diagnostics, Baseline Checks & Refactorings**: Syntax checks,
+- **HTML / JSX / TSX / Vue / Svelte / Astro / Twig / PHP Adjacency**: Instant
+  CSS class, `var(--token)`, and StarfallCSS `data-sf` / `sf()` completion,
+  hover preview, WCAG contrast checks, and Go to Definition directly from
+  markup files.
+- **Conservative Diagnostics, Dead-Code Auditing & Refactorings**: Syntax checks,
   `@property` and `calc()` structural validation, Baseline target gating
-  (`widely-available`, `newly-available`, `latest`), conservative semantic
-  checks (`unknown-property` with typo suggestions, `duplicate-property`,
-  `empty-ruleset`, `zero-unit`, `shorthand-override`, `deprecated-property`,
-  `unknown-keyframe`, `low-contrast`, `important-usage` with
-  `/* opencss-ignore-next-line */` and per-rule severity overrides), Concentric
-  and alphabetical property sorting, color format conversion, extract to
-  `--custom-property`, shorthand combining, and `@import` / `@use` organizing.
+  (`widely-available`, `newly-available`, `latest`), conservative semantic and
+  dead-code checks (`unknown-property`, `unknown-at-rule`, `unknown-pseudo`,
+  `unknown-custom-property`, `invalid-hex-color`, `duplicate-property`,
+  `empty-ruleset`, `ineffective-property`, `unused-symbol`, `broken-import`,
+  `zero-unit`, `shorthand-override`, `deprecated-property`, `unknown-keyframe`,
+  `low-contrast`, `important-usage` with `/* opencss-ignore-next-line */` and
+  per-rule severity overrides), Concentric and alphabetical property sorting,
+  color format conversion, extract to `--custom-property`, shorthand combining,
+  and `@import` / `@use` organizing.
 - **Token-Verified Formatting & External Tools**: Built-in CSS/SCSS/Less
   formatter that verifies exact token-stream equivalence before emitting edits,
   plus optional Stylelint, Prettier, and Biome integration (trusted workspaces
@@ -101,7 +104,7 @@ OpenCSS bundles a zero-dependency **Model Context Protocol (MCP)** server (`2025
   - `opencss_check_contrast`: Exact WCAG 2.1 contrast ratio, AA/AAA ratings, and CSS Color 4 conversions (supports `--token` and `$color.*` lookup).
   - `opencss_explain_specificity`: Selectors Level 4 `(a, b, c)` calculation and cascade ranking.
   - `opencss_explain_starfall`: Full 8-tier `@layer` breakdown, resolved `@theme` colors, and WCAG checks for `data-sf` / `sf()` attributes.
-  - `opencss_find_references`: Workspace-wide CSS/SCSS/StarfallCSS reference search.
+  - `opencss_find_references`: Cross-stack workspace reference search across stylesheets and HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP markup.
   - `opencss_format`: Token-verified CSS/SCSS/Less/`.sf.css` formatter with optional concentric/alphabetical property sorting.
 - **3 MCP Resources:** `opencss://workspace/summary`, `opencss://workspace/tokens`, `opencss://workspace/starfall-schema`.
 - **3 MCP Prompts:** `audit-css-dead-code`, `audit-wcag-contrast`, `inspect-starfall-design-system`.

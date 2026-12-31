@@ -161,8 +161,8 @@ export const SECTIONS: Section[] = [
   },
   {
     id: 'tools',
-    title: 'External Tools (Trusted Workspaces)',
-    subtitle: 'Optional Stylelint, Prettier, Biome, and Lightning CSS CLI integration.',
+    title: 'External Tools & MCP Server',
+    subtitle: 'Optional Stylelint, Prettier, Biome, Lightning CSS, and StarfallCSS CLI integration (trusted workspaces), plus the built-in MCP server.',
     items: [
       {
         key: 'stylelint.run',
