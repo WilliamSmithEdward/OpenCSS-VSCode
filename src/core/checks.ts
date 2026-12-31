@@ -180,13 +180,14 @@ const CONTENTS_DISPLAY_NOOP = new Set([
   'background', 'background-color', 'background-image',
 ]);
 const EMPTY_WRAPPER_AT_RULES = new Set(['media', 'supports', 'container', 'scope', 'starting-style']);
-const CONTAINER_NAME_KEYWORDS = new Set(['none', 'inherit', 'initial', 'unset', 'revert', 'revert-layer']);
+const CONTAINER_NAME_KEYWORDS = new Set(['none', 'inherit', 'initial', 'unset', 'revert', 'revert-layer', 'normal', 'size', 'inline-size', 'scroll-state']);
+const PROGRESSIVE_VAL_RE = /(?:-webkit-|-moz-|-ms-|\benv\(|\boklch\(|\boklab\(|\bcolor-mix\(|\blight-dark\(|\bclamp\(|\d(?:dvh|svh|lvh|cqw|cqh|cqi|cqb)\b)/i;
 
 const VAR_NO_FALLBACK_RE = /\bvar\(\s*(--[a-zA-Z0-9_-]+)\s*\)/g;
 const HEX_TOKEN_RE = /(?:^|[\s,(/])#([a-zA-Z0-9_-]+)/g;
 const PSEUDO_SCAN_RE = /(:{1,2})([a-zA-Z][a-zA-Z0-9_-]*)/g;
-const CLASS_SELECTOR_RE = /(?:^|[\s,>+~(])\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
-const ID_SELECTOR_RE = /(?:^|[\s,>+~(])#([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+const CLASS_SELECTOR_RE = /(?<![0-9\\])\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+const ID_SELECTOR_RE = /(?<!\\)#([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
 
 function buildLineStarts(src: string): number[] {
   const starts = [0];
@@ -376,7 +377,7 @@ export function checkDoc(
 
   function maskGlobalAndBrackets(raw: string): string {
     const base = maskBracketsAndStrings(raw);
-    if (!base.includes(':global(')) return base;
+    if (!base.includes(':global')) return base;
     let res = '';
     let i = 0;
     while (i < base.length) {
@@ -392,6 +393,12 @@ export function checkDoc(
         }
         res += ' '.repeat(j - i);
         i = j;
+      } else if (base.startsWith(':global', i) && (i + 7 >= base.length || /[\s,>+~]/.test(base[i + 7]))) {
+        // Switch-form `:global .a .b` stays global until `:local` or `,`
+        let j = i + 7;
+        while (j < base.length && base[j] !== ',' && !base.startsWith(':local', j)) j++;
+        res += ' '.repeat(j - i);
+        i = j;
       } else {
         res += base[i++];
       }
@@ -401,13 +408,12 @@ export function checkDoc(
 
   function extractScssUseNamespace(prelude: string): string | undefined {
     if (/\bas\s+\*/.test(prelude) || /\bwith\s*\(/.test(prelude)) return undefined;
+    // Explicit `as <alias>` always binds a namespace intentionally
     const asMatch = /\bas\s+([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(prelude);
     if (asMatch) return asMatch[1];
-    const pathMatch = /['"]([^'"]+)['"]/.exec(prelude);
-    if (!pathMatch) return undefined;
-    const raw = pathMatch[1].replace(/^sass:/i, '').split(/[\\/]/).pop() ?? '';
-    const cleaned = raw.replace(/^_/, '').replace(/\.(?:scss|sass|css)$/i, '');
-    return /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cleaned) ? cleaned : undefined;
+    // Built-in `sass:*` modules never emit CSS side effects; skip un-aliased local partials (e.g. `@use './reset';`)
+    const sassMatch = /['"]sass:([a-zA-Z_-][a-zA-Z0-9_-]*)['"]/i.exec(prelude);
+    return sassMatch ? sassMatch[1] : undefined;
   }
 
   function hasNamespaceRef(text: string, ns: string): boolean {
@@ -422,7 +428,7 @@ export function checkDoc(
     return false;
   }
 
-  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0): void {
+  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0, inGlobal = false): void {
     if (depth > 128) return;
     const seenProps = new Map<string, Declaration>();
     const siblingRuleProps = new Map<string, Map<string, Declaration>>();
@@ -433,6 +439,7 @@ export function checkDoc(
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
         checkSelectorPseudos(stmt);
+        const childInGlobal = inGlobal || /^:global(?:\s|$)/.test(stmt.selector.trim());
         if (ast.dialect === 'scss' && options.isSymbolUsed && stmt.selector.includes('%')) {
           const maskedSel = maskBracketsAndStrings(stmt.selector);
           const phRe = /(?:^|[\s,>+~(])(%[a-zA-Z_-][a-zA-Z0-9_-]*)/g;
@@ -447,7 +454,7 @@ export function checkDoc(
           }
         }
         // Cross-stack dead selector checks: CSS Module classes (enabled by default) & global classes/IDs (opt-in)
-        if (options.isCodeWordUsed && (options.isCssModule || checkGlobalSelectors) && !stmt.selector.includes('#{') && !stmt.selector.includes('@{')) {
+        if (!inGlobal && options.isCodeWordUsed && (options.isCssModule || checkGlobalSelectors) && !stmt.selector.includes('#{') && !stmt.selector.includes('@{')) {
           const maskedSel = maskGlobalAndBrackets(stmt.selector);
           if (maskedSel.includes('.')) {
             CLASS_SELECTOR_RE.lastIndex = 0;
@@ -461,8 +468,7 @@ export function checkDoc(
               const usedInOtherCss = options.isWordInOtherStylesheets?.(clsName) ?? false;
               if (!usedInCode && !usedInOtherCss) {
                 reportedDeadSelectors.add(dedupKey);
-                const dotIdx = cm[0].lastIndexOf('.');
-                const start = stmt.selectorSpan.start + cm.index + dotIdx;
+                const start = stmt.selectorSpan.start + cm.index;
                 if (options.isCssModule) {
                   emit('unused-symbol', `CSS Module class '.${clsName}' appears unused in workspace code`, start, start + 1 + clsName.length, undefined, true);
                 } else if (checkGlobalSelectors) {
@@ -482,8 +488,7 @@ export function checkDoc(
               const usedInOtherCss = options.isWordInOtherStylesheets?.(idName) ?? false;
               if (!usedInCode && !usedInOtherCss) {
                 reportedDeadSelectors.add(dedupKey);
-                const hashIdx = im[0].lastIndexOf('#');
-                const start = stmt.selectorSpan.start + im.index + hashIdx;
+                const start = stmt.selectorSpan.start + im.index;
                 emit('unused-selector', `ID selector '#${idName}' appears unreferenced across workspace markup and scripts`, start, start + 1 + idName.length, undefined, true);
               }
             }
@@ -513,7 +518,8 @@ export function checkDoc(
               const p = child.property.toLowerCase();
               if (p.startsWith('--') || p.startsWith('$') || p.startsWith('@') || FALLBACK_OK_PROPS.has(p)) continue;
               const earlier = prevMap.get(p);
-              if (earlier && (!earlier.important || child.important)) {
+              const isProgressiveFallback = PROGRESSIVE_VAL_RE.test(child.value) && (!earlier || !PROGRESSIVE_VAL_RE.test(earlier.value));
+              if (earlier && !isProgressiveFallback && (!earlier.important || child.important)) {
                 emit(
                   'duplicate-property',
                   `Property '${earlier.property}' is unconditionally overridden by a later '${normSel}' rule in this block`,
@@ -526,7 +532,7 @@ export function checkDoc(
               prevMap.set(p, child);
             }
           }
-          checkBlock(stmt.body, parentAt, undefined, depth + 1);
+          checkBlock(stmt.body, parentAt, undefined, depth + 1, childInGlobal);
         }
         continue;
       }
@@ -605,7 +611,7 @@ export function checkDoc(
           }
         }
         if (stmt.body) {
-          checkBlock(stmt.body, stmt.name, undefined, depth + 1);
+          checkBlock(stmt.body, stmt.name, undefined, depth + 1, inGlobal);
         }
         continue;
       }
@@ -693,9 +699,11 @@ export function checkDoc(
         emit('unused-symbol', `Private SCSS variable '${rawProp}' appears unused in the workspace`, stmt.propertySpan.start, stmt.propertySpan.end, undefined, true);
       }
 
-      // Unused `container-name` check (when no matching `@container <name>` exists in workspace)
-      if (prop === 'container-name' && options.isSymbolUsed && stmt.value && !stmt.value.includes('var(') && !stmt.value.includes('$')) {
-        for (const cName of stmt.value.trim().split(/\s+/)) {
+      // Unused `container-name` / `container: <name> / <type>` check (when no matching `@container <name>` exists in workspace)
+      if ((prop === 'container-name' || prop === 'container') && options.isSymbolUsed && stmt.value && !stmt.value.includes('var(') && !stmt.value.includes('$')) {
+        const slashIdx = prop === 'container' ? stmt.value.indexOf('/') : -1;
+        const namesSlice = slashIdx >= 0 ? stmt.value.slice(0, slashIdx) : stmt.value;
+        for (const cName of namesSlice.trim().split(/\s+/)) {
           if (!cName || CONTAINER_NAME_KEYWORDS.has(cName.toLowerCase()) || !/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cName)) continue;
           if (!options.isSymbolUsed('container', cName)) {
             const idx = stmt.value.indexOf(cName);

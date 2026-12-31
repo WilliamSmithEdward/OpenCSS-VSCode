@@ -2,6 +2,7 @@
   "1 reference": "1 reference",
   "Analyse Workspace (Stylelint)": "Analyse Workspace (Stylelint)",
   "Audit Dead CSS Across Workspace": "Audit Dead CSS Across Workspace",
+  "Auditing workspace for dead CSS...": "Auditing workspace for dead CSS...",
   "Baseline Target": "Baseline Target",
   "Cannot find imported stylesheet '{0}'": "Cannot find imported stylesheet '{0}'",
   "Cannot rename in a read-only document.": "Cannot rename in a read-only document.",

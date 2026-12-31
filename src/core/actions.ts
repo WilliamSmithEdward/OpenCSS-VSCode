@@ -347,7 +347,7 @@ export function codeActions(
         });
       } else if (innermost?.kind === 'Rule') {
         const trimmedSel = innermost.selector.trim();
-        if ((trimmedSel.startsWith('%') || trimmedSel.startsWith('.')) && !trimmedSel.includes(',')) {
+        if ((trimmedSel.startsWith('%') || trimmedSel.includes('.')) && !trimmedSel.includes(',')) {
           actions.push({
             title: `Remove unused '${trimmedSel}'`,
             kind: 'quickfix',

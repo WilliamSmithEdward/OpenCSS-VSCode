@@ -96,6 +96,7 @@ export class Workspace implements vscode.Disposable {
   readonly index = new Index();
   readonly service = new Service(this.index);
   ready: Promise<void> = Promise.resolve();
+  codeReady: Promise<void> = Promise.resolve();
   indexing = false;
   indexed = false;
   codeIndexed = false;
@@ -467,8 +468,6 @@ export class Workspace implements vscode.Disposable {
         if (this.disposed || gen !== this.scanGen) return;
         this.indexed = true;
         this.log.info(`Indexed ${this.index.files.size} stylesheets (${this.index.symbolCount} symbols)`);
-        // Index markup/JS/TS Bloom filters in the background without blocking stylesheet readiness
-        void this.scanCodeFiles(gen);
       } finally {
         if (gen === this.scanGen) {
           this.indexing = false;
@@ -477,6 +476,8 @@ export class Workspace implements vscode.Disposable {
       }
     })();
     this.ready = run;
+    // Index markup/JS/TS WordIndex right after stylesheets without blocking `ready`
+    this.codeReady = run.then(() => this.scanCodeFiles(gen));
     await run;
   }
 

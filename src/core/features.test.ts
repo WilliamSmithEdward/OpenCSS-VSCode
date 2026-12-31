@@ -409,11 +409,11 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(afterSingle).toBe('.box { position: static; }');
   });
 
-  it('detects empty wrapper at-rules, unused SCSS @use/$_var, container-name, dead sibling overrides, expanded no-ops, CSS Modules, and opt-in global selectors', () => {
+  it('detects empty wrapper at-rules, unused SCSS @use/$_var, container-name/shorthand, dead sibling overrides, expanded no-ops, CSS Modules, and opt-in global selectors', () => {
     // 1. Empty wrapper at-rules (not @layer ordering) + expanded ineffective-property + sibling rule dead overrides
     const cssDoc = openDoc(
       'file:///dead-suite.css',
-      `@layer base, components;\n@media (min-width: 768px) {}\n@supports (display: grid) {}\n.card { padding: 8px; color: red; }\n.card { padding: 16px; }\n.imp { padding: 8px !important; }\n.imp { padding: 16px; }\n.va-bad { display: block; vertical-align: middle; }\n.va-ok { display: inline-flex; vertical-align: middle; }\n.fl-bad { position: absolute; float: left; }\n.fl-ok { display: flex; float: left; }\n.cnt { display: contents; margin: 12px; background: red; }\n.ell-vis { overflow: visible; text-overflow: ellipsis; resize: both; }\n.brd-none { border-style: none; border-width: 2px; border-color: red; }\n.ct-orphan { container-name: dead-box; }\n.ct-live { container-name: live-box; }\n@container live-box (min-width: 400px) { .a { color: blue; } }\n`,
+      `@layer base, components;\n@media (min-width: 768px) {}\n@supports (display: grid) {}\n.card { padding: 8px; color: red; }\n.card { padding: 16px; }\n.imp { padding: 8px !important; }\n.imp { padding: 16px; }\n.prog { padding-bottom: 16px; }\n.prog { padding-bottom: env(safe-area-inset-bottom); }\n.va-bad { display: block; vertical-align: middle; }\n.va-ok { display: inline-flex; vertical-align: middle; }\n.fl-bad { position: absolute; float: left; }\n.fl-ok { display: flex; float: left; }\n.cnt { display: contents; margin: 12px; background: red; }\n.ell-vis { overflow: visible; text-overflow: ellipsis; resize: both; }\n.brd-none { border-style: none; border-width: 2px; border-color: red; }\n.ct-orphan { container-name: dead-box; }\n.ct-sh { container: dead-sh / inline-size; }\n.ct-live { container-name: live-box; }\n@container live-box (min-width: 400px) { .a { color: blue; } }\n`,
     );
     const probs = checkDoc(cssDoc.ast, cssDoc.src, cssDoc.comments, new Index(), {
       workspaceIndexed: true,
@@ -425,7 +425,7 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const rmMedia = codeActions(cssDoc, { start: emptyAts[0].start, end: emptyAts[0].end }, probs).find((a) => a.title === 'Remove empty @media');
     expect(rmMedia).toBeDefined();
 
-    // Dead sibling override flags `.card`'s earlier `padding: 8px` (NOT `.imp` where `!important` wins!)
+    // Dead sibling override flags `.card`'s earlier `padding: 8px` (NOT `.imp` where `!important` wins, and NOT `.prog` progressive `env()` fallback!)
     const sibDups = probs.filter((p) => p.code === 'duplicate-property' && p.unnecessary);
     expect(sibDups).toHaveLength(1);
     expect(sibDups[0].message).toContain('.card');
@@ -442,15 +442,16 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(ineffMsgs.filter((m) => m.includes('vertical-align'))).toHaveLength(1);
     expect(ineffMsgs.filter((m) => m.includes('float'))).toHaveLength(1);
 
-    // Unused `container-name: dead-box` (not `live-box`)
+    // Unused `container-name: dead-box` AND `container: dead-sh / inline-size` (not `live-box`)
     const unusedContainers = probs.filter((p) => p.code === 'unused-symbol');
-    expect(unusedContainers).toHaveLength(1);
-    expect(unusedContainers[0].message).toContain('dead-box');
+    expect(unusedContainers).toHaveLength(2);
+    expect(unusedContainers.some((u) => u.message.includes('dead-box'))).toBe(true);
+    expect(unusedContainers.some((u) => u.message.includes('dead-sh'))).toBe(true);
 
-    // 2. Unused SCSS `@use` namespaces and private `$_*` vars (ignores `as *`, `with (...)`, and used `color.mix`)
+    // 2. Unused SCSS `@use` (`sass:*` built-ins & explicit `as` aliases ONLY, never side-effect `@use './reset.scss';`!) + private `$_*` vars
     const scssDoc = openDoc(
       'file:///mod.scss',
-      `@use 'sass:math';\n@use './colors.scss';\n@use 'sass:color';\n@use './reset' as *;\n@use './theme' with ($x: 1);\n$_dead-priv: 12px;\n$_live-priv: 8px;\n/* math.div(1, 2) commented out */\n.btn {\n  padding: $_live-priv;\n  background: color.mix(red, blue, 50%);\n}\n`,
+      `@use 'sass:math';\n@use './colors.scss' as cols;\n@use './reset.scss';\n@use 'sass:color';\n@use './global-utils' as *;\n@use './theme' with ($x: 1);\n$_dead-priv: 12px;\n$_live-priv: 8px;\n/* math.div(1, 2) commented out */\n.btn {\n  padding: $_live-priv;\n  background: color.mix(red, blue, 50%);\n}\n`,
       'scss',
     );
     const scssProbs = checkDoc(scssDoc.ast, scssDoc.src, scssDoc.comments, new Index(), {
@@ -459,15 +460,16 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     });
     const scssUnused = scssProbs.filter((p) => p.code === 'unused-symbol').map((p) => p.message);
     expect(scssUnused.some((m) => m.includes("'math'"))).toBe(true);
-    expect(scssUnused.some((m) => m.includes("'colors'"))).toBe(true);
+    expect(scssUnused.some((m) => m.includes("'cols'"))).toBe(true);
+    expect(scssUnused.some((m) => m.includes("'reset'"))).toBe(false);
     expect(scssUnused.some((m) => m.includes("'color'"))).toBe(false);
     expect(scssUnused.some((m) => m.includes('$_dead-priv'))).toBe(true);
     expect(scssUnused.some((m) => m.includes('$_live-priv'))).toBe(false);
 
-    // 3. CSS Module dead classes (with camelCase support and `:global(...)` skipping)
+    // 3. CSS Module dead classes (camelCase, element/chained selectors, and all 3 `:global` forms skipped)
     const modDoc = openDoc(
       'file:///Button.module.css',
-      `.btn-primary { color: white; }\n.dead-mod { color: gray; }\n:global(.external-lib) { display: block; }\n`,
+      `.btn-primary { color: white; }\nbutton.dead-btn { color: gray; }\n.btn-primary.dead-chained { opacity: 0.5; }\n:global(.external-fn) { display: block; }\n:global .external-switch { display: block; }\n:global { .external-block { display: block; } }\n`,
     );
     const modProbs = checkDoc(modDoc.ast, modDoc.src, modDoc.comments, new Index(), {
       workspaceIndexed: true,
@@ -476,9 +478,10 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
       isWordInOtherStylesheets: () => false,
     });
     const deadMod = modProbs.filter((p) => p.code === 'unused-symbol');
-    expect(deadMod).toHaveLength(1);
-    expect(deadMod[0].message).toContain('.dead-mod');
-    const rmMod = codeActions(modDoc, { start: deadMod[0].start, end: deadMod[0].end }, modProbs).find((a) => a.title.includes('.dead-mod'));
+    expect(deadMod).toHaveLength(2);
+    expect(deadMod.some((d) => d.message.includes('.dead-btn'))).toBe(true);
+    expect(deadMod.some((d) => d.message.includes('.dead-chained'))).toBe(true);
+    const rmMod = codeActions(modDoc, { start: deadMod[0].start, end: deadMod[0].end }, modProbs).find((a) => a.title.includes('.dead-btn'));
     expect(rmMod).toBeDefined();
 
     // 4. Opt-in global `unused-selector` (classes, IDs, and Starfall `@template`/`@variant`/`@slot` + `@interface`)
