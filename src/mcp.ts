@@ -37,17 +37,18 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.LogOut
             OPENCSS_WORKSPACE_ROOTS: JSON.stringify(roots),
             ...(excludes.length > 0 ? { OPENCSS_INDEX_EXCLUDE: JSON.stringify(excludes) } : {}),
           };
-          const def = new vscode.McpStdioServerDefinition(
-            'OpenCSS',
-            process.execPath,
-            [serverScript],
-            env,
-            extVersion,
-          );
-          if (roots.length > 0) {
-            def.cwd = vscode.Uri.file(roots[0]);
-          }
-          return [def];
+          // Omit `def.cwd` intentionally: VS Code flags stdio MCP definitions with a `cwd`
+          // as "Partially supported" (`workingDirectoryNotPortable`), and OpenCSS receives
+          // all workspace roots explicitly via `OPENCSS_WORKSPACE_ROOTS`.
+          return [
+            new vscode.McpStdioServerDefinition(
+              'OpenCSS',
+              process.execPath,
+              [serverScript],
+              env,
+              extVersion,
+            ),
+          ];
         },
         resolveMcpServerDefinition(server: vscode.McpServerDefinition): vscode.McpServerDefinition {
           return server;
