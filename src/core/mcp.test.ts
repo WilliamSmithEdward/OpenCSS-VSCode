@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { callMcpTool, getMcpPrompt, MCP_PROMPTS, MCP_RESOURCES, MCP_TOOLS, readMcpResource } from './mcp-tools';
-import { createMcpMessageHandler, StdioWorkspaceIndex } from '../mcp-server';
+import { createMcpMessageHandler, resolveWorkspaceRoots, StdioWorkspaceIndex } from '../mcp-server';
 
 describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)', () => {
   let rootDir: string;
@@ -153,6 +153,10 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
   it('blocks path traversal, disambiguates multi-root workspaces, and speaks hardened MCP 2025-06-18 JSON-RPC 2.0', () => {
     const escape = callMcpTool('opencss_lint', { filePath: '../../../etc/passwd' }, workspace);
     expect(escape.isError).toBe(true);
+
+    // Explicit empty OPENCSS_WORKSPACE_ROOTS stays empty instead of falling back to process.cwd()
+    expect(resolveWorkspaceRoots([], { OPENCSS_WORKSPACE_ROOTS: '[]' })).toEqual([]);
+    expect(resolveWorkspaceRoots([], { OPENCSS_WORKSPACE_ROOTS: JSON.stringify([rootDir]) })).toHaveLength(1);
 
     // Multi-root disambiguation: two roots with identically named `tokens.css`
     const multi = new StdioWorkspaceIndex([rootDir, rootDir2]);

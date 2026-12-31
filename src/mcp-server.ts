@@ -41,16 +41,17 @@ interface CachedMarkupMeta {
   size: number;
 }
 
-function resolveWorkspaceRoots(argv: string[], env: NodeJS.ProcessEnv): string[] {
+export function resolveWorkspaceRoots(argv: string[], env: NodeJS.ProcessEnv): string[] {
   const rawRoots: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--root' && argv[i + 1]) {
       rawRoots.push(argv[++i]);
     }
   }
-  if (rawRoots.length === 0 && env.OPENCSS_WORKSPACE_ROOTS) {
+  const hasExplicitEnv = env.OPENCSS_WORKSPACE_ROOTS !== undefined;
+  if (rawRoots.length === 0 && hasExplicitEnv) {
     try {
-      const parsed = JSON.parse(env.OPENCSS_WORKSPACE_ROOTS) as unknown;
+      const parsed = JSON.parse(env.OPENCSS_WORKSPACE_ROOTS!) as unknown;
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           if (typeof item === 'string' && item.trim()) rawRoots.push(item.trim());
@@ -60,7 +61,7 @@ function resolveWorkspaceRoots(argv: string[], env: NodeJS.ProcessEnv): string[]
       // Ignore malformed env JSON
     }
   }
-  if (rawRoots.length === 0) {
+  if (rawRoots.length === 0 && !hasExplicitEnv) {
     rawRoots.push(process.cwd());
   }
   const canonical: string[] = [];
@@ -488,7 +489,7 @@ export function createMcpMessageHandler(
 function startStdioServer(): void {
   const roots = resolveWorkspaceRoots(process.argv.slice(2), process.env);
   const excludes = parseExcludeGlobs(process.env);
-  const version = process.env.OPENCSS_VERSION || '1.2.0';
+  const version = process.env.OPENCSS_VERSION || '1.2.1';
   const workspace = new StdioWorkspaceIndex(roots, excludes);
   const handle = createMcpMessageHandler(workspace, version);
 
