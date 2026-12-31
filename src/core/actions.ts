@@ -34,10 +34,13 @@ export interface ActionItem {
 
 export type SortOrder = 'concentric' | 'alphabetical';
 
-/** Longhand -> shorthands map used to prevent sorting from inverting shorthand/longhand cascade overrides. */
+/** Longhand -> shorthands map and membership set used to prevent sorting from inverting shorthand/longhand cascade overrides. */
+const SHORTHAND_OR_LONGHAND_PROPS = new Set<string>();
 const LONGHAND_TO_SHORTHANDS: ReadonlyMap<string, ReadonlySet<string>> = (() => {
   const map = new Map<string, Set<string>>();
   const add = (lh: string, sh: string): void => {
+    SHORTHAND_OR_LONGHAND_PROPS.add(lh);
+    SHORTHAND_OR_LONGHAND_PROPS.add(sh);
     let set = map.get(lh);
     if (!set) {
       set = new Set();
@@ -114,12 +117,15 @@ function sortDeclarationsSafely<T extends { decl: Declaration; isPreprocVar: boo
     return cmp !== 0 ? cmp : a.origIdx - b.origIdx;
   });
 
-  // Collect original cascade edges between shorthand/longhand pairs
+  // Collect original cascade edges only among known shorthand/longhand properties (O(n) on huge :root token blocks)
+  const relevant = indexed.filter((x) => SHORTHAND_OR_LONGHAND_PROPS.has(x.prop));
   const edges: [number, number][] = [];
-  for (let i = 0; i < indexed.length; i++) {
-    for (let j = i + 1; j < indexed.length; j++) {
-      if (isShorthandOverriding(indexed[i].prop, indexed[j].prop)) {
-        edges.push([indexed[i].origIdx, indexed[j].origIdx]);
+  if (relevant.length >= 2 && relevant.length <= 256) {
+    for (let i = 0; i < relevant.length; i++) {
+      for (let j = i + 1; j < relevant.length; j++) {
+        if (isShorthandOverriding(relevant[i].prop, relevant[j].prop)) {
+          edges.push([relevant[i].origIdx, relevant[j].origIdx]);
+        }
       }
     }
   }
@@ -170,7 +176,12 @@ function preservesTokensAndComments(before: string, after: string, dialect: Doc[
 }
 
 /** Sorts contiguous declarations inside a single rule or block, preserving inline/leading comments and shorthand overrides. */
-export function sortRulePropertiesEdit(doc: Doc, stmts: readonly Statement[], order: SortOrder): TextEdit | undefined {
+export function sortRulePropertiesEdit(
+  doc: Doc,
+  stmts: readonly Statement[],
+  order: SortOrder,
+  bodySpan?: Span,
+): TextEdit | undefined {
   const decls = stmts.filter((s): s is Declaration => s.kind === 'Declaration' && !s.nestedBody);
   if (decls.length < 2) return undefined;
   // Only sort if declarations are contiguous (no nested rules interleaved between them)
@@ -178,8 +189,16 @@ export function sortRulePropertiesEdit(doc: Doc, stmts: readonly Statement[], or
   const lastIdx = stmts.indexOf(decls[decls.length - 1]);
   if (lastIdx - firstIdx + 1 !== decls.length) return undefined;
 
-  const regionStart = firstIdx > 0 ? stmts[firstIdx - 1].end : Math.max(0, doc.src.lastIndexOf('{', decls[0].start) + 1);
-  const regionEnd = lastIdx + 1 < stmts.length ? stmts[lastIdx + 1].start : doc.src.length;
+  const regionStart = firstIdx > 0
+    ? stmts[firstIdx - 1].end
+    : bodySpan
+      ? bodySpan.start + 1
+      : Math.max(0, doc.src.lastIndexOf('{', decls[0].start) + 1);
+  const regionEnd = lastIdx + 1 < stmts.length
+    ? stmts[lastIdx + 1].start
+    : bodySpan
+      ? Math.max(decls[decls.length - 1].end, bodySpan.end - 1)
+      : doc.src.length;
   const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
   const items = attachComments(doc.src, decls, doc.comments, regionStart, regionEnd, false);
   const first = items[0];
@@ -640,6 +659,22 @@ function hasBlankLineBetween(src: string, from: number, to: number): boolean {
   return /\r?\n[ \t]*\r?\n/.test(src.slice(from, to));
 }
 
+function sliceCommentsInRange(allComments: readonly Comment[], start: number, end: number): Comment[] {
+  if (allComments.length === 0) return [];
+  let lo = 0;
+  let hi = allComments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (allComments[mid].start < start) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: Comment[] = [];
+  for (let i = lo; i < allComments.length && allComments[i].start < end; i++) {
+    if (allComments[i].end <= end) out.push(allComments[i]);
+  }
+  return out;
+}
+
 function attachComments(
   src: string,
   stmts: readonly Statement[],
@@ -648,7 +683,7 @@ function attachComments(
   regionEnd: number,
   isTopLevel: boolean,
 ): AttachedItem[] {
-  const comments = allComments.filter((c) => c.start >= regionStart && c.end <= regionEnd);
+  const comments = sliceCommentsInRange(allComments, regionStart, regionEnd);
   const items: AttachedItem[] = [];
   let prevEnd = regionStart;
   let cIdx = 0;
@@ -1376,7 +1411,7 @@ export function codeActions(
   }
 
   if (rule) {
-    const sortEdit = sortRulePropertiesEdit(doc, rule.body, sortOrder);
+    const sortEdit = sortRulePropertiesEdit(doc, rule.body, sortOrder, rule.bodySpan);
     if (sortEdit) {
       actions.push({
         title: `Sort properties in rule (${sortOrder})`,

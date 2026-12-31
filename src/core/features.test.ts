@@ -745,5 +745,19 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(singleSorted.indexOf('p {')).toBeLessThan(singleSorted.indexOf(':is(.btn, .link)'));
     expect(singleSorted.indexOf(':is(.btn, .link)')).toBeLessThan(singleSorted.indexOf(':where(.card) .title'));
     expect(singleSorted).toContain('@media (min-width: 640px) { .a { color: blue; } .b { color: red; } }');
+
+    // 5. Rule quick-fix sort uses exact `rule.bodySpan` even when a leading comment contains `{`, and handles large `:root` blocks in O(n)
+    const braceInComment = '.box { /* { brace in comment */ color: red; display: flex; }';
+    const braceDoc = openDoc('file:///brace.css', braceInComment);
+    const braceAct = codeActions(braceDoc, { start: braceInComment.indexOf('color'), end: braceInComment.indexOf('color') }, [])
+      .find((a) => a.title.startsWith('Sort properties in rule'));
+    expect(braceAct).toBeDefined();
+    const braceEdit = braceAct!.edits[0];
+    const braceResult = `${braceInComment.slice(0, braceEdit.span.start)}${braceEdit.newText}${braceInComment.slice(braceEdit.span.end)}`;
+    expect(braceResult).toBe('.box { display: flex; /* { brace in comment */ color: red; }');
+
+    const bigRoot = `:root {\n${Array.from({ length: 1200 }, (_, i) => `  --tok-${String(1200 - i).padStart(4, '0')}: ${i}px;`).join('\n')}\n}\n`;
+    const bigSorted = sortPropertiesAndRules(openDoc('file:///big.css', bigRoot), 'concentric')!.newText;
+    expect(bigSorted.indexOf('--tok-0001:')).toBeLessThan(bigSorted.indexOf('--tok-1200:'));
   });
 });
