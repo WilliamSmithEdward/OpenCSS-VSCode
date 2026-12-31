@@ -150,9 +150,13 @@ export class Workspace implements vscode.Disposable {
         }
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('opencss.index.exclude')) {
+        if (e.affectsConfiguration('opencss.index.exclude') || e.affectsConfiguration('opencss.index.maxFileSize')) {
           this.excludeCache.clear();
+          void this.scan();
         }
+      }),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        void this.scan();
       }),
     );
   }
@@ -314,6 +318,11 @@ export class Workspace implements vscode.Disposable {
         if (document.uri.scheme === 'file') {
           this.diskDocs.set(key, { fsPath: document.uri.fsPath, info: doc.info });
         }
+      } else {
+        // Purge prior symbols if an open file grows past the parse limit
+        this.index.remove(key);
+        this.words.delete(key);
+        this.diskDocs.delete(key);
       }
     }
     return doc;
@@ -382,15 +391,18 @@ export class Workspace implements vscode.Disposable {
   private async indexFile(uri: vscode.Uri): Promise<void> {
     if (this.disposed || uri.scheme !== 'file') return;
     const maxSize = this.maxFileSize(uri);
+    const key = uri.toString();
     try {
       const fh = await open(uri.fsPath, 'r');
       try {
         const st = await fh.stat();
-        if (st.size > maxSize) return;
+        if (st.size > maxSize) {
+          this.forget(key);
+          return;
+        }
         const buf = await fh.readFile();
         if (this.disposed) return;
         const src = utf8Decoder.decode(buf);
-        const key = uri.toString();
         const doc = openDoc(key, src, dialectForPath(uri.fsPath));
         this.index.set(doc.info);
         this.words.set(key, wordFilter(src));
@@ -399,7 +411,10 @@ export class Workspace implements vscode.Disposable {
       } finally {
         await fh.close();
       }
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        this.forget(key);
+      }
       // Unreadable or deleted mid-scan
     }
   }

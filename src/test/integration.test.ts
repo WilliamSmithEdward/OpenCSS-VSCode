@@ -104,6 +104,28 @@ suite('OpenCSS VS Code integration', () => {
     }
   });
 
+  test('clears OpenCSS and StarfallCSS diagnostics when switching language mode away from CSS/markup', async () => {
+    const cssDoc = await vscode.workspace.openTextDocument({ language: 'css', content: '.stale-test { bogus-prop: 1px; }' });
+    await new Promise((r) => setTimeout(r, 250));
+    const beforeCss = vscode.languages.getDiagnostics(cssDoc.uri).filter((d) => d.source === 'OpenCSS');
+    assert.ok(beforeCss.length > 0, 'Expected OpenCSS diagnostic on untitled CSS document');
+
+    await vscode.languages.setTextDocumentLanguage(cssDoc, 'plaintext');
+    await new Promise((r) => setTimeout(r, 250));
+    const afterCss = vscode.languages.getDiagnostics(cssDoc.uri).filter((d) => d.source === 'OpenCSS');
+    assert.strictEqual(afterCss.length, 0, 'Diagnostics should clear after switching language to plaintext');
+
+    const htmlDoc = await vscode.workspace.openTextDocument({ language: 'html', content: '<button data-sf="bg:primary text:white">X</button>' });
+    await new Promise((r) => setTimeout(r, 250));
+    const beforeHtml = vscode.languages.getDiagnostics(htmlDoc.uri).filter((d) => d.source === 'StarfallCSS');
+    assert.strictEqual(beforeHtml.length, 1, 'Expected StarfallCSS WCAG diagnostic on HTML document');
+
+    await vscode.languages.setTextDocumentLanguage(htmlDoc, 'plaintext');
+    await new Promise((r) => setTimeout(r, 250));
+    const afterHtml = vscode.languages.getDiagnostics(htmlDoc.uri).filter((d) => d.source === 'StarfallCSS');
+    assert.strictEqual(afterHtml.length, 0, 'Markup diagnostics should clear after switching language to plaintext');
+  });
+
   test('copies valid MCP server configuration JSON via opencss.copyMcpConfig', async () => {
     await vscode.commands.executeCommand('opencss.copyMcpConfig');
     const clip = await vscode.env.clipboard.readText();
