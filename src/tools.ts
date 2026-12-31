@@ -17,6 +17,7 @@ export interface ToolsController {
 }
 
 const IS_WIN = process.platform === 'win32';
+const STYLE_AND_MARKUP_GLOB = '**/*.{css,scss,less,pcss,postcss,sf,html,htm,jsx,tsx,vue,svelte,astro,twig,php,js,ts}';
 const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss', 'starfall']);
 const STARFALL_SAVE_LANGS = new Set([
   'html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro',
@@ -313,6 +314,30 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     }
   });
 
+  const fsWatcher = vscode.workspace.createFileSystemWatcher(STYLE_AND_MARKUP_GLOB);
+  const onDiskChange = fsWatcher.onDidChange((uri) => {
+    if (disposed || uri.scheme !== 'file') return;
+    // Skip open documents (handled by `onDidChangeTextDocument` / `onDidSaveTextDocument` without colliding with `onSave`)
+    if (openFileDocFor(uri.fsPath)) return;
+    deleteDiagsByFsPath(diags, uri.fsPath);
+    if (isStarfallStylesheet(uri.fsPath)) {
+      starfallGen++;
+      sfDiags.clear();
+    } else {
+      deleteDiagsByFsPath(sfDiags, uri.fsPath);
+    }
+  });
+  const onDiskDelete = fsWatcher.onDidDelete((uri) => {
+    if (disposed || uri.scheme !== 'file') return;
+    deleteDiagsByFsPath(diags, uri.fsPath);
+    if (isStarfallStylesheet(uri.fsPath)) {
+      starfallGen++;
+      sfDiags.clear();
+    } else {
+      deleteDiagsByFsPath(sfDiags, uri.fsPath);
+    }
+  });
+
   const deleteWatcher = vscode.workspace.onDidDeleteFiles((e) => {
     if (disposed) return;
     for (const uri of e.files) {
@@ -378,8 +403,8 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
 
   return {
     disposables: [
-      cleanup, diags, sfDiags, changeWatcher, saveWatcher,
-      deleteWatcher, renameWatcher, folderWatcher, configWatcher,
+      cleanup, diags, sfDiags, fsWatcher, onDiskChange, onDiskDelete,
+      changeWatcher, saveWatcher, deleteWatcher, renameWatcher, folderWatcher, configWatcher,
       analyseCmd, starfallCheckCmd,
     ],
     runStylelintFile,

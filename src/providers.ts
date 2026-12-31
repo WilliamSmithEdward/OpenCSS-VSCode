@@ -112,17 +112,21 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const update = (editor: vscode.TextEditor | undefined): void => {
-    if (!editor || !isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) return;
+    if (!editor) return;
+    if (!isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) {
+      shown.delete(editor.document.uri.toString());
+      editor.setDecorations(deco, []);
+      return;
+    }
     const keywords = vscode.workspace.getConfiguration('opencss', editor.document.uri)
       .get<string[]>('todo.keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
-    if (keywords.length === 0) {
+    const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (escaped.length === 0) {
       shown.set(editor.document.uri.toString(), []);
       editor.setDecorations(deco, []);
       return;
     }
     const doc = workspace.doc(editor.document);
-    const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
-    if (escaped.length === 0) return;
     const re = new RegExp(`\\b(?:${escaped.join('|')})\\b`, 'g');
     const ranges: vscode.Range[] = [];
     for (const c of doc.comments) {
@@ -160,6 +164,13 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
         shown.clear();
       }),
       vscode.window.onDidChangeActiveTextEditor(update),
+      vscode.window.onDidChangeVisibleTextEditors((editors) => {
+        for (const ed of editors) update(ed);
+      }),
+      vscode.workspace.onDidOpenTextDocument((d) => {
+        const ed = vscode.window.visibleTextEditors.find((v) => v.document === d);
+        if (ed) update(ed);
+      }),
       vscode.workspace.onDidChangeTextDocument((e) => {
         if (!isStyleLanguage(e.document.languageId) || !isRealDocumentUri(e.document.uri)) return;
         const ed = vscode.window.visibleTextEditors.find((v) => v.document === e.document);
@@ -397,26 +408,21 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   const sweepWorkspaceDiagnostics = async (): Promise<void> => {
     if (disposed) return;
     const gen = ++sweepGen;
-    const scope = vscode.workspace.getConfiguration('opencss').get<string>('diagnostics.scope', 'open');
     const openKeys = new Set(
       vscode.workspace.textDocuments
         .filter((d) => (isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri))
         .map((d) => d.uri.toString()),
     );
-    if (scope !== 'workspace') {
-      // Clear diagnostics for closed files when switching back to 'open' scope
-      const toDelete: vscode.Uri[] = [];
-      diags.forEach((uri) => {
-        if (!openKeys.has(uri.toString())) toDelete.push(uri);
-      });
-      for (const u of toDelete) diags.delete(u);
-      return;
-    }
-    // Prune diagnostics for deleted/untracked closed files
+
+    // Prune closed diagnostics whose scope is not 'workspace' or that are no longer tracked
     const staleUris: vscode.Uri[] = [];
     diags.forEach((uri) => {
       const key = uri.toString();
-      if (!openKeys.has(key) && !workspace.trackedFiles.has(key)) staleUris.push(uri);
+      if (openKeys.has(key)) return;
+      const scope = vscode.workspace.getConfiguration('opencss', uri).get<string>('diagnostics.scope', 'open');
+      if (scope !== 'workspace' || !workspace.trackedFiles.has(key)) {
+        staleUris.push(uri);
+      }
     });
     for (const u of staleUris) diags.delete(u);
 
@@ -425,12 +431,18 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       if (openKeys.has(uriStr)) continue;
       const uri = vscode.Uri.parse(uriStr);
       const cfg = vscode.workspace.getConfiguration('opencss', uri);
+      if (cfg.get<string>('diagnostics.scope', 'open') !== 'workspace') {
+        diags.delete(uri);
+        continue;
+      }
       if (!cfg.get<boolean>('diagnostics.enable', true) || matchesAny(uri.fsPath, getDiagExcludes(cfg))) {
         diags.delete(uri);
         continue;
       }
       const text = await workspace.docTextByUri(uriStr);
       if (disposed || gen !== sweepGen) return;
+      // Re-check if the file was opened (and potentially edited) while reading from disk
+      if (vscode.workspace.textDocuments.some((d) => d.uri.toString() === uriStr)) continue;
       if (text === undefined) {
         diags.delete(uri);
         continue;
@@ -1432,6 +1444,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
     vscode.workspace.onDidOpenTextDocument((d) => {
+      updateStatusBar();
       if (!isRealDocumentUri(d.uri)) {
         diags.delete(d.uri);
         return;
@@ -1450,10 +1463,12 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
     }),
     vscode.workspace.onDidDeleteFiles((e) => {
+      sweepGen++;
       for (const uri of e.files) deleteDiagsUnderUri(uri);
       refreshOpenDiagnostics();
     }),
     vscode.workspace.onDidRenameFiles((e) => {
+      sweepGen++;
       for (const { oldUri } of e.files) deleteDiagsUnderUri(oldUri);
       refreshOpenDiagnostics();
     }),

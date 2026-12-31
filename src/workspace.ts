@@ -346,6 +346,7 @@ export class Workspace implements vscode.Disposable {
     if (this.disposed) return;
     const gen = ++this.scanGen;
     this.indexing = true;
+    this.indexed = false;
     const run = (async () => {
       try {
         this.index.clear();
