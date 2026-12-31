@@ -14,9 +14,9 @@ import { pathAt, walk, type AtRule, type Declaration, type Rule, type Span, type
 import type { Problem } from './checks';
 import { findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb } from './color';
 import { fixCalcSpacing } from './compile';
-import { CONCENTRIC_RANK } from './data';
+import { CONCENTRIC_RANK, SHORTHAND_LONGHANDS } from './data';
 import type { Index } from './index';
-import type { Comment } from './lexer';
+import { lex, type Comment } from './lexer';
 import type { Doc } from './service';
 import { compareSpecificity, computeSelectorSpecificity, type Specificity } from './specificity';
 
@@ -34,17 +34,142 @@ export interface ActionItem {
 
 export type SortOrder = 'concentric' | 'alphabetical';
 
+/** Longhand -> shorthands map used to prevent sorting from inverting shorthand/longhand cascade overrides. */
+const LONGHAND_TO_SHORTHANDS: ReadonlyMap<string, ReadonlySet<string>> = (() => {
+  const map = new Map<string, Set<string>>();
+  const add = (lh: string, sh: string): void => {
+    let set = map.get(lh);
+    if (!set) {
+      set = new Set();
+      map.set(lh, set);
+    }
+    set.add(sh);
+  };
+  for (const [sh, lhs] of Object.entries(SHORTHAND_LONGHANDS)) {
+    for (const lh of lhs) add(lh, sh);
+  }
+  // Additional logical/directional shorthand overrides
+  for (const lh of ['margin-inline', 'margin-inline-start', 'margin-inline-end', 'margin-block', 'margin-block-start', 'margin-block-end']) add(lh, 'margin');
+  for (const lh of ['padding-inline', 'padding-inline-start', 'padding-inline-end', 'padding-block', 'padding-block-start', 'padding-block-end']) add(lh, 'padding');
+  for (const lh of ['inset-inline', 'inset-inline-start', 'inset-inline-end', 'inset-block', 'inset-block-start', 'inset-block-end']) add(lh, 'inset');
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    for (const part of ['width', 'style', 'color']) {
+      add(`border-${side}-${part}`, `border-${side}`);
+      add(`border-${side}-${part}`, `border-${part}`);
+      add(`border-${side}-${part}`, 'border');
+    }
+  }
+  for (const lh of ['grid-template', 'grid-template-columns', 'grid-template-rows', 'grid-template-areas', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows']) {
+    add(lh, 'grid');
+  }
+  for (const lh of ['grid-column-start', 'grid-column-end']) { add(lh, 'grid-column'); add(lh, 'grid-area'); }
+  for (const lh of ['grid-row-start', 'grid-row-end']) { add(lh, 'grid-row'); add(lh, 'grid-area'); }
+  add('grid-column', 'grid-area');
+  add('grid-row', 'grid-area');
+  for (const lh of ['flex-direction', 'flex-wrap']) add(lh, 'flex-flow');
+  return map;
+})();
+
+function isShorthandOverriding(aProp: string, bProp: string): boolean {
+  const aShorthands = LONGHAND_TO_SHORTHANDS.get(aProp);
+  if (aShorthands?.has(bProp)) return true;
+  const bShorthands = LONGHAND_TO_SHORTHANDS.get(bProp);
+  return bShorthands?.has(aProp) ?? false;
+}
+
 function sortRank(prop: string, order: SortOrder): [number, string] {
   const lower = prop.toLowerCase();
   if (lower.startsWith('--') || lower.startsWith('$') || lower.startsWith('@')) {
-    return [-1, lower]; // Custom properties & variables stay at the top
+    return [-2, lower]; // Custom properties & variables stay at the top
+  }
+  if (lower === 'all') {
+    return [-1, lower]; // `all` reset must stay before every standard property in all sort orders
   }
   if (order === 'alphabetical') return [0, lower];
   const r = CONCENTRIC_RANK.get(lower);
   return [r !== undefined ? r : 9999, lower];
 }
 
-/** Sorts contiguous declarations inside a single rule or block. */
+/**
+ * Sorts a list of declarations by `order` while preserving:
+ * - relative order among SCSS `$var` / Less `@var` declarations (`$b: $a;`)
+ * - relative order between any shorthand and its longhands (preventing alphabetical/concentric reversals)
+ */
+function sortDeclarationsSafely<T extends { decl: Declaration; isPreprocVar: boolean }>(
+  entries: readonly T[],
+  order: SortOrder,
+): T[] {
+  const indexed = entries.map((item, origIdx) => ({
+    item,
+    origIdx,
+    prop: item.decl.property.toLowerCase(),
+  }));
+
+  const sorted = [...indexed].sort((a, b) => {
+    if (a.item.isPreprocVar && b.item.isPreprocVar) return a.origIdx - b.origIdx;
+    const [ra, na] = sortRank(a.prop, order);
+    const [rb, nb] = sortRank(b.prop, order);
+    if (ra !== rb) return ra - rb;
+    const cmp = na.localeCompare(nb);
+    return cmp !== 0 ? cmp : a.origIdx - b.origIdx;
+  });
+
+  // Collect original cascade edges between shorthand/longhand pairs
+  const edges: [number, number][] = [];
+  for (let i = 0; i < indexed.length; i++) {
+    for (let j = i + 1; j < indexed.length; j++) {
+      if (isShorthandOverriding(indexed[i].prop, indexed[j].prop)) {
+        edges.push([indexed[i].origIdx, indexed[j].origIdx]);
+      }
+    }
+  }
+
+  // Stabilize any inverted shorthand/longhand pair by relocating the earlier item right before the later one
+  if (edges.length > 0) {
+    for (let pass = 0; pass < sorted.length; pass++) {
+      let moved = false;
+      for (const [beforeOrig, afterOrig] of edges) {
+        const posBefore = sorted.findIndex((x) => x.origIdx === beforeOrig);
+        const posAfter = sorted.findIndex((x) => x.origIdx === afterOrig);
+        if (posBefore > posAfter) {
+          const [elem] = sorted.splice(posBefore, 1);
+          sorted.splice(posAfter, 0, elem);
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  return sorted.map((x) => x.item);
+}
+
+/** Verifies sorting never drops or alters any non-whitespace, non-semicolon token or comment. */
+function preservesTokensAndComments(before: string, after: string, dialect: Doc['dialect']): boolean {
+  const countBag = (src: string): Map<string, number> => {
+    const res = lex(src, dialect);
+    const bag = new Map<string, number>();
+    for (const t of res.tokens) {
+      if (t.kind === 'eof' || t.kind === 'semicolon') continue;
+      const key = `T:${t.kind}:${t.text}`;
+      bag.set(key, (bag.get(key) ?? 0) + 1);
+    }
+    for (const c of res.comments) {
+      const key = `C:${c.text.trim()}`;
+      bag.set(key, (bag.get(key) ?? 0) + 1);
+    }
+    return bag;
+  };
+  const a = countBag(before);
+  const b = countBag(after);
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) {
+    if (b.get(k) !== v) return false;
+  }
+  return true;
+}
+
+/** Sorts contiguous declarations inside a single rule or block, preserving inline/leading comments and shorthand overrides. */
 export function sortRulePropertiesEdit(doc: Doc, stmts: readonly Statement[], order: SortOrder): TextEdit | undefined {
   const decls = stmts.filter((s): s is Declaration => s.kind === 'Declaration' && !s.nestedBody);
   if (decls.length < 2) return undefined;
@@ -53,43 +178,50 @@ export function sortRulePropertiesEdit(doc: Doc, stmts: readonly Statement[], or
   const lastIdx = stmts.indexOf(decls[decls.length - 1]);
   if (lastIdx - firstIdx + 1 !== decls.length) return undefined;
 
-  const sorted = [...decls].sort((a, b) => {
-    const [ra, na] = sortRank(a.property, order);
-    const [rb, nb] = sortRank(b.property, order);
-    return ra !== rb ? ra - rb : na.localeCompare(nb);
+  const regionStart = firstIdx > 0 ? stmts[firstIdx - 1].end : Math.max(0, doc.src.lastIndexOf('{', decls[0].start) + 1);
+  const regionEnd = lastIdx + 1 < stmts.length ? stmts[lastIdx + 1].start : doc.src.length;
+  const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
+  const items = attachComments(doc.src, decls, doc.comments, regionStart, regionEnd, false);
+  const first = items[0];
+  const last = items[items.length - 1];
+  const origSpan = doc.src.slice(first.sliceStart, last.sliceEnd);
+  const isSingleLine = !origSpan.includes('\n');
+  const indent = lineIndentAt(doc.src, first.sliceStart);
+
+  const rendered = items.map((it) => {
+    const decl = it.stmt as Declaration;
+    const isPreprocVar = decl.property.startsWith('$') || decl.property.startsWith('@');
+    const body = doc.src.slice(decl.start, decl.end).trim();
+    const withSemi = body.endsWith(';') ? body : `${body};`;
+    const lead = it.leadingComments
+      ? (isSingleLine && !it.leadingComments.includes('\n')
+          ? `${it.leadingComments.trimEnd()} `
+          : `${it.leadingComments.trimEnd()}${eol}${indent}`)
+      : '';
+    return {
+      decl,
+      isPreprocVar,
+      text: `${lead}${withSemi}${it.trailingComment}`,
+    };
   });
 
-  const unchanged = sorted.every((d, i) => d === decls[i]);
-  if (unchanged) return undefined;
-
-  // Preserve original indentation of the first declaration
-  const lineStart = doc.src.lastIndexOf('\n', decls[0].start - 1) + 1;
-  const indent = doc.src.slice(lineStart, decls[0].start).replace(/[^\t ]/g, '');
-  const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
-
-  const newText = sorted
-    .map((d) => {
-      const slice = doc.src.slice(d.start, d.end).trim();
-      return slice.endsWith(';') ? slice : `${slice};`;
-    })
-    .join(`${eol}${indent}`);
+  const sorted = sortDeclarationsSafely(rendered, order);
+  const newText = sorted.map((s) => s.text).join(isSingleLine ? ' ' : `${eol}${indent}`);
+  if (newText === origSpan || !preservesTokensAndComments(origSpan, newText, doc.dialect)) return undefined;
 
   return {
-    span: { start: decls[0].start, end: decls[decls.length - 1].end },
+    span: { start: first.sliceStart, end: last.sliceEnd },
     newText,
   };
 }
 
-/** Sorts properties in every rule of a document. */
+/** Sorts properties across every rule and at-rule block in a document while preserving comments and rule order. */
 export function sortAllProperties(doc: Doc, order: SortOrder): TextEdit[] {
-  const edits: TextEdit[] = [];
-  walk(doc.ast, (node) => {
-    if (node.kind === 'Rule') {
-      const e = sortRulePropertiesEdit(doc, node.body, order);
-      if (e) edits.push(e);
-    }
-  });
-  return edits;
+  if (doc.errors.length > 0 || doc.ast.body.length === 0) return [];
+  const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
+  const next = sortBlockRange(doc, doc.ast.body, 0, doc.src.length, order, eol, true, undefined, true, false, 0);
+  if (next === doc.src || !preservesTokensAndComments(doc.src, next, doc.dialect)) return [];
+  return [{ span: { start: 0, end: doc.src.length }, newText: next }];
 }
 
 const PSEUDO_CASCADE_RANK: Readonly<Record<string, number>> = {
@@ -302,15 +434,24 @@ function classifyRule(rule: Rule, dialect: Doc['dialect']): RuleSortKey {
     return { tier: 31, subTier: 0, numeric: 0, group: '&', variantKind, pseudoRank: pRank, spec, alpha: full.toLowerCase(), preserveOrder: false };
   }
 
-  const hasCombinator = /[\s>+~]/.test(baseNoPseudo);
-  const firstCompound = baseNoPseudo.split(/[\s>+~]+/)[0] ?? baseNoPseudo;
+  // Unwrap leading `:is(...)`, `:where(...)`, `:not(...)`, `:has(...)` when base selector is otherwise empty
+  let effectiveBase = baseNoPseudo;
+  if (!effectiveBase) {
+    const fnMatch = /^:(?:is|where|not|has)\(([^)]+)\)/i.exec(primary);
+    if (fnMatch) {
+      effectiveBase = stripPseudosAndParens(firstTopLevelSelector(fnMatch[1]));
+    }
+  }
+
+  const hasCombinator = /[\s>+~]/.test(effectiveBase);
+  const firstCompound = effectiveBase.split(/[\s>+~]+/)[0] ?? effectiveBase;
 
   // Determine tier from base selector (ID > Class/Attr > Element)
   let tier = 20;
   let group = firstCompound.toLowerCase();
   let variantKind = 0;
 
-  if (baseNoPseudo.includes('#')) {
+  if (effectiveBase.includes('#')) {
     tier = 40;
     const idMatch = /#([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(firstCompound);
     const idName = idMatch ? idMatch[1].toLowerCase() : firstCompound.toLowerCase();
@@ -319,7 +460,7 @@ function classifyRule(rule: Rule, dialect: Doc['dialect']): RuleSortKey {
     else if (idName.includes('__')) variantKind = 3;
     else if (idName.includes('--')) variantKind = 1;
     else if (firstCompound.includes('.') || firstCompound.includes('[')) variantKind = 2;
-  } else if (baseNoPseudo.includes('.') || baseNoPseudo.includes('[')) {
+  } else if (effectiveBase.includes('.') || effectiveBase.includes('[')) {
     tier = 31;
     const clsMatch = /\.([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(firstCompound);
     if (clsMatch) {
@@ -585,16 +726,18 @@ function sortBlockRange(
   eol: string,
   isTopLevel: boolean,
   parentAt: string | undefined,
-  allowReorder: boolean,
+  allowReorderDecls: boolean,
+  allowReorderRules: boolean,
   depth: number,
 ): string {
   const rawSlice = doc.src.slice(regionStart, regionEnd);
   if (stmts.length === 0 || depth > 64) return rawSlice;
 
   const hasControlFlow = stmts.some((s) => s.kind === 'AtRule' && CONTROL_FLOW_AT_RULES.has(s.name.toLowerCase()));
-  const canReorderBlock = allowReorder && !hasControlFlow;
+  const canReorderDecls = allowReorderDecls && !hasControlFlow;
+  const canReorderRules = allowReorderRules && !hasControlFlow;
   const items = attachComments(doc.src, stmts, doc.comments, regionStart, regionEnd, isTopLevel);
-  const templateDepths = doc.dialect === 'starfall' ? computeStarfallTemplateDepths(stmts) : new Map<string, number>();
+  const templateDepths = canReorderRules && doc.dialect === 'starfall' ? computeStarfallTemplateDepths(stmts) : new Map<string, number>();
 
   const transformNodeText = (stmt: Statement): string => {
     if (stmt.kind === 'Declaration') {
@@ -604,14 +747,14 @@ function sortBlockRange(
       const openBrace = doc.src.indexOf('{', stmt.valueSpan.start);
       const closeBrace = doc.src.lastIndexOf('}', stmt.end);
       if (openBrace < 0 || closeBrace <= openBrace) return doc.src.slice(stmt.start, stmt.end);
-      const inner = sortBlockRange(doc, stmt.nestedBody, openBrace + 1, closeBrace, order, eol, false, parentAt, true, depth + 1);
+      const inner = sortBlockRange(doc, stmt.nestedBody, openBrace + 1, closeBrace, order, eol, false, parentAt, true, allowReorderRules, depth + 1);
       return `${doc.src.slice(stmt.start, openBrace + 1)}${inner}${doc.src.slice(closeBrace, stmt.end)}`;
     }
     if (stmt.kind === 'Rule') {
       if (stmt.body.length === 0 || stmt.bodySpan.end <= stmt.bodySpan.start + 1) {
         return doc.src.slice(stmt.start, stmt.end);
       }
-      const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, parentAt, true, depth + 1);
+      const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, parentAt, true, allowReorderRules, depth + 1);
       return `${doc.src.slice(stmt.start, stmt.bodySpan.start + 1)}${inner}${doc.src.slice(stmt.bodySpan.end - 1, stmt.end)}`;
     }
     if (!stmt.body || !stmt.bodySpan || stmt.body.length === 0 || stmt.bodySpan.end <= stmt.bodySpan.start + 1) {
@@ -619,7 +762,7 @@ function sortBlockRange(
     }
     const lowerName = stmt.name.toLowerCase();
     const isKeyframes = lowerName === 'keyframes' || lowerName === '-webkit-keyframes' || lowerName === '-moz-keyframes';
-    const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, lowerName, !isKeyframes, depth + 1);
+    const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, lowerName, true, allowReorderRules && !isKeyframes, depth + 1);
     return `${doc.src.slice(stmt.start, stmt.bodySpan.start + 1)}${inner}${doc.src.slice(stmt.bodySpan.end - 1, stmt.end)}`;
   };
 
@@ -674,21 +817,28 @@ function sortBlockRange(
           text: `${lead}${withSemi}${it.trailingComment}`,
         };
       });
-      const sorted = canReorderBlock
-        ? [...rendered].sort((a, b) => {
-            // Preserve relative order among SCSS `$var` / Less `@var` declarations (`$b: $a;`)
-            if (a.isPreprocVar && b.isPreprocVar) return 0;
-            const [ra, na] = sortRank(a.decl.property, order);
-            const [rb, nb] = sortRank(b.decl.property, order);
-            return ra !== rb ? ra - rb : na.localeCompare(nb);
-          })
-        : rendered;
+      const sorted = canReorderDecls ? sortDeclarationsSafely(rendered, order) : rendered;
       out += sorted.map((s) => s.text).join(isSingleLine ? ' ' : `${eol}${indent}`);
+    } else if (!canReorderRules) {
+      // Preserve exact original whitespace and order between statements while applying inner declaration transforms
+      let segCursor = first.sliceStart;
+      for (const it of seg.items) {
+        out += doc.src.slice(segCursor, it.sliceStart);
+        out += `${it.leadingComments}${transformNodeText(it.stmt)}${it.trailingComment}`;
+        segCursor = it.sliceEnd;
+      }
+      out += doc.src.slice(segCursor, last.sliceEnd);
     } else {
+      const origSpan = doc.src.slice(first.sliceStart, last.sliceEnd);
+      const isSingleLine = !origSpan.includes('\n');
       const indent = lineIndentAt(doc.src, first.sliceStart);
       const rendered = seg.items.map((it) => {
         const key = classifyStatement(it.stmt, doc.dialect, parentAt, templateDepths);
-        const lead = it.leadingComments ? `${it.leadingComments.trim()}${eol}${indent}` : '';
+        const lead = it.leadingComments
+          ? (isSingleLine && !it.leadingComments.includes('\n')
+              ? `${it.leadingComments.trim()} `
+              : `${it.leadingComments.trim()}${eol}${indent}`)
+          : '';
         return {
           stmt: it.stmt,
           key,
@@ -696,20 +846,22 @@ function sortBlockRange(
           text: `${lead}${transformNodeText(it.stmt).trim()}${it.trailingComment}`,
         };
       });
-      const sorted = canReorderBlock
-        ? [...rendered].sort((a, b) => compareRuleKeys(a.key, b.key))
-        : rendered;
-      let joined = '';
-      for (let i = 0; i < sorted.length; i++) {
-        if (i > 0) {
-          const prev = sorted[i - 1];
-          const cur = sorted[i];
-          const sameCompactGroup = prev.compact && cur.compact && prev.key.tier === cur.key.tier;
-          joined += sameCompactGroup ? `${eol}${indent}` : `${eol}${eol}${indent}`;
+      const sorted = [...rendered].sort((a, b) => compareRuleKeys(a.key, b.key));
+      if (isSingleLine) {
+        out += sorted.map((s) => s.text).join(' ');
+      } else {
+        let joined = '';
+        for (let i = 0; i < sorted.length; i++) {
+          if (i > 0) {
+            const prev = sorted[i - 1];
+            const cur = sorted[i];
+            const sameCompactGroup = prev.compact && cur.compact && prev.key.tier === cur.key.tier;
+            joined += sameCompactGroup ? `${eol}${indent}` : `${eol}${eol}${indent}`;
+          }
+          joined += sorted[i].text;
         }
-        joined += sorted[i].text;
+        out += joined;
       }
-      out += joined;
     }
 
     cursor = last.sliceEnd;
@@ -724,13 +876,13 @@ function sortBlockRange(
  * base elements -> components grouped by root with LVHA pseudo order -> IDs -> layered/conditional
  * `@media` breakpoints -> `@starting-style` -> `@keyframes`) AND sorts declarations inside every rule
  * using the configured property order (`concentric` or `alphabetical`), preserving comments,
- * `#region` markers, control-flow blocks, and cascade-critical ordering invariants.
+ * `#region` markers, control-flow blocks, cascade-critical ordering invariants, and exact token preservation.
  */
 export function sortPropertiesAndRules(doc: Doc, order: SortOrder): TextEdit | undefined {
   if (doc.errors.length > 0 || doc.ast.body.length === 0) return undefined;
   const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
-  const next = sortBlockRange(doc, doc.ast.body, 0, doc.src.length, order, eol, true, undefined, true, 0);
-  if (next === doc.src) return undefined;
+  const next = sortBlockRange(doc, doc.ast.body, 0, doc.src.length, order, eol, true, undefined, true, true, 0);
+  if (next === doc.src || !preservesTokensAndComments(doc.src, next, doc.dialect)) return undefined;
   return {
     span: { start: 0, end: doc.src.length },
     newText: next,

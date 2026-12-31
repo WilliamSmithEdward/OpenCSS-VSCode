@@ -228,6 +228,12 @@
         "icon": "$(trash)"
       },
       {
+        "command": "opencss.clearDeadCssAudit",
+        "title": "%commands.clearDeadCssAudit.title%",
+        "category": "OpenCSS",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "opencss.analyseWorkspace",
         "title": "%commands.analyseWorkspace.title%",
         "category": "OpenCSS",

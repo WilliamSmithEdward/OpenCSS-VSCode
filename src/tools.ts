@@ -356,8 +356,8 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
     }
   };
 
-  const scheduleRollbackCheck = (doc: vscode.TextDocument): void => {
-    if (disposed || doc.uri.scheme !== 'file' || doc.isDirty) return;
+  const scheduleRollbackCheck = (doc: vscode.TextDocument, allowClosed = false): void => {
+    if (disposed || doc.uri.scheme !== 'file' || (!allowClosed && doc.isDirty)) return;
     const cfg = vscode.workspace.getConfiguration('opencss', doc.uri);
     if (!cfg.get<boolean>('diagnostics.enable', true)) return;
     if (STYLE_LANGS.has(doc.languageId) && cfg.get<string>('stylelint.run', 'never') === 'onSave') {
@@ -366,7 +366,9 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
       if (prev) clearTimeout(prev);
       rollbackStylelintTimers.set(key, setTimeout(() => {
         rollbackStylelintTimers.delete(key);
-        if (!disposed && !doc.isClosed && !doc.isDirty) void runStylelintFile(doc.uri);
+        if (!disposed && existsSync(doc.uri.fsPath) && (allowClosed || (!doc.isClosed && !doc.isDirty))) {
+          void runStylelintFile(doc.uri);
+        }
       }, 350));
     }
     if (
@@ -406,11 +408,15 @@ export function registerTools(log: vscode.LogOutputChannel): ToolsController {
   const closeWatcher = vscode.workspace.onDidCloseTextDocument((doc) => {
     if (disposed || doc.uri.scheme !== 'file') return;
     const key = normFsPath(doc.uri.fsPath);
-    dirtyFiles.delete(key);
+    const wasDirty = dirtyFiles.delete(key);
     const prev = rollbackStylelintTimers.get(key);
     if (prev) {
       clearTimeout(prev);
       rollbackStylelintTimers.delete(key);
+    }
+    if (wasDirty) {
+      // Closing a dirty buffer without saving ("Don't Save") reverts to disk without firing a clean change event
+      scheduleRollbackCheck(doc, true);
     }
   });
 

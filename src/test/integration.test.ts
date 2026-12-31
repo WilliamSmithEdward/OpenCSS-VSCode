@@ -221,6 +221,9 @@ suite('OpenCSS VS Code integration', () => {
     assert.ok(out.indexOf('.a-btn:hover') < out.indexOf('.z-card'), 'Expected .a-btn group before .z-card');
     assert.ok(out.indexOf('display: flex;') < out.indexOf('padding: 8px;'), 'Expected Concentric property order inside .a-btn');
     assert.ok(out.indexOf('position: relative;') < out.indexOf('z-index: 5;'), 'Expected Concentric property order inside .z-card');
+
+    // Clear Dead CSS Audit command executes cleanly
+    await vscode.commands.executeCommand('opencss.clearDeadCssAudit');
   });
 
   test('has no unresolved %key% placeholders in package.json', () => {

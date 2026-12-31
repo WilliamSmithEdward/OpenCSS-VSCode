@@ -699,5 +699,51 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(sfSorted.indexOf('@state disabled')).toBeLessThan(sfSorted.indexOf('@md'));
     expect(sfSorted.indexOf('@md')).toBeLessThan(sfSorted.indexOf('@dark'));
     expect(sfSorted.indexOf('display: block;')).toBeLessThan(sfSorted.indexOf('padding: 8px;'));
+
+    // 4. Comment-preserving `sortAllProperties` across rules and at-rules, alphabetical shorthand safety (`all`, `gap`, `inset`, `place-items`),
+    //    single-line `@media` preservation, and `:is()`/`:where()` component classification
+    const propsWithComments = [
+      '@template box {',
+      '  /* keep color comment */',
+      '  color: red;',
+      '  display: flex;',
+      '}',
+      '.z { z-index: 2; }',
+      '.a {',
+      '  gap: 8px;',
+      '  column-gap: 16px;',
+      '  place-items: center;',
+      '  align-items: start;',
+      '  inset: 0;',
+      '  bottom: 10px;',
+      '  all: unset;',
+      '  accent-color: blue;',
+      '}',
+    ].join('\n');
+    const propsDoc = openDoc('file:///props.sf.css', propsWithComments, 'starfall');
+    const propsOnly = sortAllProperties(propsDoc, 'alphabetical');
+    expect(propsOnly).toHaveLength(1);
+    const propsOut = propsOnly[0].newText;
+    // Rule order unchanged (`.z` stays before `.a`), comment preserved, Starfall `@template` declarations sorted
+    expect(propsOut.indexOf('.z {')).toBeLessThan(propsOut.indexOf('.a {'));
+    expect(propsOut).toContain('/* keep color comment */');
+    expect(propsOut.indexOf('color: red;')).toBeLessThan(propsOut.indexOf('display: flex;'));
+    // Alphabetical cascade safety: `all` stays before `accent-color`, and shorthands stay before their longhands
+    expect(propsOut.indexOf('all: unset;')).toBeLessThan(propsOut.indexOf('accent-color: blue;'));
+    expect(propsOut.indexOf('gap: 8px;')).toBeLessThan(propsOut.indexOf('column-gap: 16px;'));
+    expect(propsOut.indexOf('inset: 0;')).toBeLessThan(propsOut.indexOf('bottom: 10px;'));
+    expect(propsOut.indexOf('place-items: center;')).toBeLessThan(propsOut.indexOf('align-items: start;'));
+
+    // Single-line `@media` stays single-line, and `:is(.btn, .link)` / `:where(.card) .title` land in Component tier after elements (`p`)
+    const singleAndIs = [
+      ':is(.btn, .link) { color: blue; }',
+      ':where(.card) .title { font-weight: 700; }',
+      'p { margin: 0; }',
+      '@media (min-width: 640px) { .b { color: red; } .a { color: blue; } }',
+    ].join('\n');
+    const singleSorted = sortPropertiesAndRules(openDoc('file:///single.css', singleAndIs), 'concentric')!.newText;
+    expect(singleSorted.indexOf('p {')).toBeLessThan(singleSorted.indexOf(':is(.btn, .link)'));
+    expect(singleSorted.indexOf(':is(.btn, .link)')).toBeLessThan(singleSorted.indexOf(':where(.card) .title'));
+    expect(singleSorted).toContain('@media (min-width: 640px) { .a { color: blue; } .b { color: red; } }');
   });
 });

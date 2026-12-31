@@ -237,6 +237,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
 
   let disposed = false;
   let sweepGen = 0;
+  let deadRefreshGen = 0;
 
   const setDiags = (collection: vscode.DiagnosticCollection, uri: vscode.Uri, items: vscode.Diagnostic[]): void => {
     if (uri.scheme === 'file') {
@@ -1418,6 +1419,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       async () => {
         await Promise.all([workspace.ready, workspace.codeReady]);
         workspace.flush();
+        deadRefreshGen++;
         deadDiags.clear();
         const deadOverrides: Record<string, Severity> = {};
         for (const code of DIAGNOSTIC_CODES) deadOverrides[code] = 'off';
@@ -1538,6 +1540,11 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }
   });
 
+  const clearDeadCssAuditCmd = vscode.commands.registerCommand('opencss.clearDeadCssAudit', () => {
+    deadRefreshGen++;
+    deadDiags.clear();
+  });
+
   const formatFilesCmd = vscode.commands.registerCommand('opencss.formatFiles', async (targetUri?: vscode.Uri) => {
     const folder = targetUri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
     if (!folder) return;
@@ -1576,6 +1583,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     new vscode.Disposable(() => {
       disposed = true;
       sweepGen++;
+      deadRefreshGen++;
       if (sweepTimer) clearTimeout(sweepTimer);
       for (const t of diagTimers.values()) clearTimeout(t);
       diagTimers.clear();
@@ -1615,6 +1623,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     showDepsCmd,
     showDependantsCmd,
     auditDeadCssCmd,
+    clearDeadCssAuditCmd,
     formatFilesCmd,
     vscode.window.onDidChangeActiveTextEditor(() => updateStatusBar()),
     workspace.onDidChange(() => {
@@ -1622,6 +1631,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       refreshOpenDiagnostics();
       scheduleWorkspaceSweep();
       // Re-validate any closed-file entries left from a manual Dead CSS Audit so fixed usages clear automatically.
+      const myDeadGen = ++deadRefreshGen;
       const auditedUris: vscode.Uri[] = [];
       deadDiags.forEach((u) => auditedUris.push(u));
       if (auditedUris.length > 0) {
@@ -1639,7 +1649,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
             deadOverrides['unused-custom-property'] = 'info';
           }
           for (const uri of auditedUris) {
-            if (disposed) return;
+            if (disposed || myDeadGen !== deadRefreshGen) return;
             if (isOpenDocUri(uri)) {
               deadDiags.delete(uri);
               continue;
@@ -1656,7 +1666,11 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
               continue;
             }
             const text = await workspace.docTextByUri(uriStr);
-            if (disposed || isOpenDocUri(uri)) continue;
+            if (disposed || myDeadGen !== deadRefreshGen) return;
+            if (isOpenDocUri(uri)) {
+              deadDiags.delete(uri);
+              continue;
+            }
             if (text === undefined) {
               deadDiags.delete(uri);
               continue;
@@ -1692,10 +1706,20 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
         e.affectsConfiguration('opencss.markupIntegration')
       ) {
         if (!vscode.workspace.getConfiguration('opencss').get<boolean>('diagnostics.enable', true)) {
+          deadRefreshGen++;
           deadDiags.clear();
         }
         refreshOpenDiagnostics();
         scheduleWorkspaceSweep();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders((e) => {
+      if (e.removed.length === 0) return;
+      sweepGen++;
+      deadRefreshGen++;
+      for (const removed of e.removed) {
+        deleteDiagsUnderUri(diags, removed.uri);
+        deleteDiagsUnderUri(deadDiags, removed.uri);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
@@ -1724,6 +1748,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }),
     vscode.workspace.onDidDeleteFiles((e) => {
       sweepGen++;
+      deadRefreshGen++;
       for (const uri of e.files) {
         deleteDiagsUnderUri(diags, uri);
         deleteDiagsUnderUri(deadDiags, uri);
@@ -1732,6 +1757,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }),
     vscode.workspace.onDidRenameFiles((e) => {
       sweepGen++;
+      deadRefreshGen++;
       for (const { oldUri } of e.files) {
         deleteDiagsUnderUri(diags, oldUri);
         deleteDiagsUnderUri(deadDiags, oldUri);
