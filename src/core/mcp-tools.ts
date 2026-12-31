@@ -2,7 +2,7 @@
  * Pure, zero-dependency Model Context Protocol (MCP) tool, resource, and prompt engine.
  * Drives OpenCSS's standalone stdio MCP server (`src/mcp-server.ts`) with zero `vscode` imports.
  */
-import { sortAllProperties, type SortOrder } from './actions';
+import { sortAllProperties, sortPropertiesAndRules, type SortOrder } from './actions';
 import { checkDoc, DIAGNOSTIC_CODES, type Problem, type Severity } from './checks';
 import { contrastRatio, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
@@ -208,6 +208,7 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
         tabSize: { type: 'number', description: 'Indent width (default: 2).' },
         insertSpaces: { type: 'boolean', description: 'Use spaces instead of tabs (default: true).' },
         sortOrder: { type: 'string', enum: ['none', 'concentric', 'alphabetical'], description: 'Optional property sorting order (default: none).' },
+        sortRules: { type: 'boolean', description: 'Also sort rules logically (prelude, tokens/reset, elements, components with LVHA pseudos, IDs, breakpoints, @keyframes) before formatting (default: false).' },
       },
       additionalProperties: false,
     },
@@ -934,9 +935,14 @@ export function callMcpTool(
       const tabSize = typeof args.tabSize === 'number' && args.tabSize >= 1 && args.tabSize <= 8 ? Math.floor(args.tabSize) : 2;
       const insertSpaces = args.insertSpaces !== false;
       const sortOrder = args.sortOrder === 'concentric' || args.sortOrder === 'alphabetical' ? args.sortOrder : 'none';
+      const sortRules = args.sortRules === true;
 
       let working = src;
-      if (sortOrder !== 'none') {
+      if (sortRules) {
+        const doc = openDoc('file:///format.css', working, dialect);
+        const edit = sortPropertiesAndRules(doc, sortOrder === 'alphabetical' ? 'alphabetical' : 'concentric');
+        if (edit) working = edit.newText;
+      } else if (sortOrder !== 'none') {
         const doc = openDoc('file:///format.css', working, dialect);
         const edits = sortAllProperties(doc, sortOrder as SortOrder).sort((a, b) => b.span.start - a.span.start);
         for (const e of edits) {

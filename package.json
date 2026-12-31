@@ -193,6 +193,12 @@
     ],
     "commands": [
       {
+        "command": "opencss.sortPropertiesAndRules",
+        "title": "%commands.sortPropertiesAndRules.title%",
+        "category": "OpenCSS",
+        "icon": "$(sort-precedence)"
+      },
+      {
         "command": "opencss.sortProperties",
         "title": "%commands.sortProperties.title%",
         "category": "OpenCSS",
@@ -283,33 +289,38 @@
     "menus": {
       "editor/context": [
         {
-          "command": "opencss.sortProperties",
-          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "command": "opencss.sortPropertiesAndRules",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall) && !editorReadonly",
           "group": "1_modification@80"
         },
         {
-          "command": "opencss.convertPxRem",
-          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "command": "opencss.sortProperties",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall) && !editorReadonly",
           "group": "1_modification@81"
         },
         {
-          "command": "opencss.organizeImports",
-          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss) && !editorReadonly",
+          "command": "opencss.convertPxRem",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall) && !editorReadonly",
           "group": "1_modification@82"
         },
         {
+          "command": "opencss.organizeImports",
+          "when": "(editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall) && !editorReadonly",
+          "group": "1_modification@83"
+        },
+        {
           "command": "opencss.copySelector",
-          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall",
           "group": "9_cutcopypaste@9"
         },
         {
           "command": "opencss.showDependencies",
-          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall",
           "group": "navigation@90"
         },
         {
           "command": "opencss.showDependants",
-          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss",
+          "when": "editorLangId == css || editorLangId == scss || editorLangId == less || editorLangId == postcss || editorLangId == starfall",
           "group": "navigation@91"
         }
       ],

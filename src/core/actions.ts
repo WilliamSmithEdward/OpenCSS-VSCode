@@ -16,7 +16,9 @@ import { findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb } from 
 import { fixCalcSpacing } from './compile';
 import { CONCENTRIC_RANK } from './data';
 import type { Index } from './index';
+import type { Comment } from './lexer';
 import type { Doc } from './service';
+import { compareSpecificity, computeSelectorSpecificity, type Specificity } from './specificity';
 
 export interface TextEdit {
   span: Span;
@@ -88,6 +90,651 @@ export function sortAllProperties(doc: Doc, order: SortOrder): TextEdit[] {
     }
   });
   return edits;
+}
+
+const PSEUDO_CASCADE_RANK: Readonly<Record<string, number>> = {
+  link: 10,
+  visited: 20,
+  hover: 30,
+  focus: 40,
+  'focus-visible': 50,
+  'focus-within': 60,
+  active: 70,
+  checked: 80,
+  selected: 81,
+  open: 82,
+  target: 83,
+  disabled: 90,
+  invalid: 91,
+  empty: 92,
+  before: 100,
+  after: 110,
+  placeholder: 115,
+};
+
+const STARFALL_STATE_RANK: Readonly<Record<string, number>> = {
+  hover: 10,
+  focus: 20,
+  'focus-within': 25,
+  active: 30,
+  open: 40,
+  closed: 42,
+  selected: 44,
+  pressed: 46,
+  checked: 48,
+  current: 50,
+  busy: 55,
+  loading: 56,
+  disabled: 60,
+  invalid: 65,
+  first: 70,
+  last: 72,
+  odd: 74,
+  even: 76,
+  empty: 78,
+  placeholder: 80,
+};
+
+const STARFALL_RESPONSIVE_RANK: Readonly<Record<string, number>> = {
+  sm: 1, md: 2, lg: 3, xl: 4, '2xl': 5,
+  'cq-xs': 11, 'cq-sm': 12, 'cq-md': 13, 'cq-lg': 14, 'cq-xl': 15, cq: 16,
+};
+
+const STARFALL_PREF_RANK: Readonly<Record<string, number>> = {
+  light: 1, dark: 2, ltr: 3, rtl: 4, lang: 5,
+  'motion-safe': 6, 'motion-reduce': 7, 'contrast-more': 8, 'contrast-less': 9,
+  'forced-colors': 10, starting: 11, print: 12,
+};
+
+const CONTROL_FLOW_AT_RULES = new Set(['if', 'else', 'for', 'each', 'while', 'debug', 'warn', 'error', 'content', 'return']);
+const BARRIER_AT_RULES = new Set(['apply', 'include', 'extend', 'parent']);
+const COMPACT_AT_RULES = new Set([
+  'charset', 'namespace', 'use', 'forward', 'reference', 'import',
+  'default', 'require', 'contains', 'contrast-bg', 'contrast-ignore', 'contrast-role',
+]);
+const REGION_COMMENT_RE = /#\s*(?:end)?region\b/i;
+
+function toPxForSort(num: number, unit: string): number {
+  switch (unit.toLowerCase()) {
+    case 'rem':
+    case 'em': return num * 16;
+    case 'ch': return num * 8;
+    case 'vw': return num * 14.4;
+    default: return num;
+  }
+}
+
+function mediaSortBucket(prelude: string): { subTier: number; numeric: number } {
+  const lower = prelude.toLowerCase();
+  if (/\bprint\b/.test(lower)) return { subTier: 3, numeric: 0 };
+  const minMatch = /(?:min-(?:width|inline-size)\s*:\s*|(?<!max-)(?:width|inline-size)\s*>=?\s*)(\d+(?:\.\d+)?)(px|rem|em|ch|vw)?/i.exec(lower);
+  if (minMatch) return { subTier: 1, numeric: toPxForSort(parseFloat(minMatch[1]), minMatch[2] ?? 'px') };
+  const rangeMin = /(\d+(?:\.\d+)?)(px|rem|em|ch|vw)?\s*<=?\s*(?:width|inline-size)/i.exec(lower);
+  if (rangeMin) return { subTier: 1, numeric: toPxForSort(parseFloat(rangeMin[1]), rangeMin[2] ?? 'px') };
+  const maxMatch = /(?:max-(?:width|inline-size)\s*:\s*|(?:width|inline-size)\s*<=?\s*)(\d+(?:\.\d+)?)(px|rem|em|ch|vw)?/i.exec(lower);
+  if (maxMatch) return { subTier: 2, numeric: -toPxForSort(parseFloat(maxMatch[1]), maxMatch[2] ?? 'px') };
+  const rangeMax = /(\d+(?:\.\d+)?)(px|rem|em|ch|vw)?\s*>=?\s*(?:width|inline-size)/i.exec(lower);
+  if (rangeMax) return { subTier: 2, numeric: -toPxForSort(parseFloat(rangeMax[1]), rangeMax[2] ?? 'px') };
+  return { subTier: 0, numeric: 0 };
+}
+
+function firstTopLevelSelector(selector: string): string {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) return selector.slice(0, i).trim();
+  }
+  return selector.trim();
+}
+
+function stripPseudosAndParens(sel: string): string {
+  let out = '';
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth > 0) continue;
+    if (ch === ':') {
+      let j = i + 1;
+      if (sel[j] === ':') j++;
+      while (j < sel.length && /[a-zA-Z0-9_-]/.test(sel[j])) j++;
+      if (sel[j] === '(') {
+        let pDepth = 1;
+        j++;
+        while (j < sel.length && pDepth > 0) {
+          if (sel[j] === '(') pDepth++;
+          else if (sel[j] === ')') pDepth--;
+          j++;
+        }
+      }
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out.trim();
+}
+
+function pseudoCascadeRank(sel: string): number {
+  let maxRank = 0;
+  const re = /(:{1,2})([a-zA-Z][a-zA-Z0-9_-]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(sel)) !== null) {
+    const name = m[2].toLowerCase();
+    const rank = Object.hasOwn(PSEUDO_CASCADE_RANK, name)
+      ? PSEUDO_CASCADE_RANK[name]
+      : m[1] === '::' ? 120 : 85;
+    if (rank > maxRank) maxRank = rank;
+  }
+  return maxRank;
+}
+
+interface RuleSortKey {
+  tier: number;
+  subTier: number;
+  numeric: number;
+  group: string;
+  variantKind: number;
+  pseudoRank: number;
+  spec: Specificity;
+  alpha: string;
+  preserveOrder: boolean;
+}
+
+function classifyRule(rule: Rule, dialect: Doc['dialect']): RuleSortKey {
+  const full = rule.selector.replace(/\s+/g, ' ').trim();
+  const primary = firstTopLevelSelector(full);
+  const spec = computeSelectorSpecificity(full);
+  const pRank = pseudoCascadeRank(primary);
+
+  if (dialect === 'scss' && primary.startsWith('%')) {
+    return { tier: 15, subTier: 5, numeric: 0, group: primary.toLowerCase(), variantKind: 0, pseudoRank: pRank, spec, alpha: full.toLowerCase(), preserveOrder: false };
+  }
+
+  // Root / Reset rules
+  const lowerPrimary = primary.toLowerCase();
+  const baseNoPseudo = stripPseudosAndParens(primary);
+  if (lowerPrimary === ':root') {
+    return { tier: 14, subTier: 0, numeric: 0, group: ':root', variantKind: 0, pseudoRank: 0, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+  if (lowerPrimary === ':host' || lowerPrimary.startsWith(':host(')) {
+    return { tier: 14, subTier: 1, numeric: 0, group: ':host', variantKind: 0, pseudoRank: 0, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+  if (baseNoPseudo === '*') {
+    return { tier: 14, subTier: 2, numeric: 0, group: '*', variantKind: 0, pseudoRank: pRank, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+  if (baseNoPseudo.toLowerCase() === 'html') {
+    return { tier: 14, subTier: 3, numeric: 0, group: 'html', variantKind: 0, pseudoRank: pRank, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+  if (baseNoPseudo.toLowerCase() === 'body') {
+    return { tier: 14, subTier: 4, numeric: 0, group: 'body', variantKind: 0, pseudoRank: pRank, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+  if (baseNoPseudo === '' && (lowerPrimary === '::backdrop' || lowerPrimary === '::selection')) {
+    return { tier: 14, subTier: 5, numeric: 0, group: lowerPrimary, variantKind: 0, pseudoRank: pRank, spec, alpha: lowerPrimary, preserveOrder: false };
+  }
+
+  // Nested `&` selector (inside a parent rule)
+  if (primary.startsWith('&')) {
+    const rest = primary.slice(1);
+    let variantKind = 0;
+    if (rest === '' || rest.startsWith(':')) variantKind = 0;
+    else if (rest.startsWith('--')) variantKind = 1;
+    else if (rest.startsWith('.') || rest.startsWith('[')) variantKind = 2;
+    else if (rest.startsWith('__')) variantKind = 3;
+    else variantKind = 4;
+    return { tier: 31, subTier: 0, numeric: 0, group: '&', variantKind, pseudoRank: pRank, spec, alpha: full.toLowerCase(), preserveOrder: false };
+  }
+
+  const hasCombinator = /[\s>+~]/.test(baseNoPseudo);
+  const firstCompound = baseNoPseudo.split(/[\s>+~]+/)[0] ?? baseNoPseudo;
+
+  // Determine tier from base selector (ID > Class/Attr > Element)
+  let tier = 20;
+  let group = firstCompound.toLowerCase();
+  let variantKind = 0;
+
+  if (baseNoPseudo.includes('#')) {
+    tier = 40;
+    const idMatch = /#([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(firstCompound);
+    const idName = idMatch ? idMatch[1].toLowerCase() : firstCompound.toLowerCase();
+    group = idName.split('__')[0].split('--')[0];
+    if (hasCombinator) variantKind = 4;
+    else if (idName.includes('__')) variantKind = 3;
+    else if (idName.includes('--')) variantKind = 1;
+    else if (firstCompound.includes('.') || firstCompound.includes('[')) variantKind = 2;
+  } else if (baseNoPseudo.includes('.') || baseNoPseudo.includes('[')) {
+    tier = 31;
+    const clsMatch = /\.([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(firstCompound);
+    if (clsMatch) {
+      const fullCls = clsMatch[1].toLowerCase();
+      const elemIdx = fullCls.indexOf('__');
+      const modIdx = fullCls.indexOf('--');
+      if (elemIdx > 0) group = fullCls.slice(0, elemIdx);
+      else if (modIdx > 0) group = fullCls.slice(0, modIdx);
+      else group = fullCls;
+
+      if (hasCombinator) variantKind = 4;
+      else if (elemIdx > 0) variantKind = 3;
+      else if (modIdx > 0) variantKind = 1;
+      else if (firstCompound !== `.${clsMatch[1]}`) variantKind = 2;
+    } else {
+      group = firstCompound.toLowerCase();
+      if (hasCombinator) variantKind = 4;
+    }
+  } else {
+    tier = 20;
+    group = firstCompound.toLowerCase() || lowerPrimary;
+    if (hasCombinator) variantKind = 4;
+  }
+
+  return { tier, subTier: 0, numeric: 0, group, variantKind, pseudoRank: pRank, spec, alpha: full.toLowerCase(), preserveOrder: false };
+}
+
+function classifyStatement(
+  stmt: Statement,
+  dialect: Doc['dialect'],
+  parentAt: string | undefined,
+  templateDepth: ReadonlyMap<string, number>,
+): RuleSortKey {
+  if (stmt.kind === 'Declaration') {
+    return { tier: 10, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  }
+  if (stmt.kind === 'Rule') {
+    return classifyRule(stmt, dialect);
+  }
+
+  const name = stmt.name.toLowerCase();
+  const prelude = stmt.prelude.trim();
+  const lowerPrelude = prelude.toLowerCase();
+
+  // Starfall `@template` interior logical sectioning
+  if (dialect === 'starfall' && parentAt === 'template') {
+    if (name === 'vars' || name === 'default' || name === 'contains' || name === 'require' || name.startsWith('contrast-')) {
+      return { tier: 5, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+    }
+    if (name === 'block') {
+      return { tier: 10, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+    }
+    if (name === 'slot') {
+      const slotName = lowerPrelude.replace(/^required\s+/, '').replace(/^@/, '');
+      return { tier: 20, subTier: 0, numeric: 0, group: slotName, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: slotName, preserveOrder: false };
+    }
+    if (name === 'variant') {
+      const isCompound = prelude.includes('+');
+      return { tier: 30, subTier: isCompound ? 1 : 0, numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+    }
+    if (name === 'state') {
+      const rank = Object.hasOwn(STARFALL_STATE_RANK, lowerPrelude) ? STARFALL_STATE_RANK[lowerPrelude] : 99;
+      return { tier: 40, subTier: rank, numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+    }
+    if (Object.hasOwn(STARFALL_RESPONSIVE_RANK, name)) {
+      return { tier: 50, subTier: STARFALL_RESPONSIVE_RANK[name], numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+    }
+    if (Object.hasOwn(STARFALL_PREF_RANK, name)) {
+      return { tier: 60, subTier: STARFALL_PREF_RANK[name], numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+    }
+  }
+
+  // Standard stylesheet & wrapper tiers
+  if (name === 'charset') return { tier: 0, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'namespace') return { tier: 1, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'layer' && !stmt.body) return { tier: 2, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'use' || name === 'forward' || name === 'reference') return { tier: 3, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'import') return { tier: 4, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'property') return { tier: 11, subTier: 0, numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+  if (name === 'font-face' || name === 'font-palette-values' || name === 'font-feature-values' || name === 'counter-style' || name === 'position-try' || name === 'view-transition' || name === 'page') {
+    return { tier: 12, subTier: 0, numeric: 0, group: name, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  }
+  if (name === 'theme') {
+    const subTier = !lowerPrelude ? 0 : lowerPrelude.startsWith('light') ? 1 : lowerPrelude.startsWith('dark') ? 2 : 3;
+    return { tier: 13, subTier, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  }
+  if (name === 'interface' || name === 'abstract' || name === 'mixin' || name === 'function' || name === 'macro') {
+    const defRank = name === 'interface' ? 0 : name === 'abstract' ? 1 : name === 'function' ? 2 : name === 'mixin' ? 3 : 4;
+    return { tier: 15, subTier: defRank, numeric: 0, group: lowerPrelude, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: lowerPrelude, preserveOrder: false };
+  }
+  if (name === 'template') {
+    const tplName = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(prelude)?.[1] ?? lowerPrelude;
+    const depth = templateDepth.get(tplName) ?? 0;
+    return { tier: 30, subTier: depth, numeric: 0, group: tplName.toLowerCase(), variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: tplName.toLowerCase(), preserveOrder: false };
+  }
+  if (name === 'layer') return { tier: 50, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'scope') return { tier: 51, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'container') {
+    const b = mediaSortBucket(prelude);
+    return { tier: 52, subTier: b.subTier, numeric: b.numeric, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: b.subTier === 0 };
+  }
+  if (name === 'supports') return { tier: 53, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'media') {
+    const b = mediaSortBucket(prelude);
+    return { tier: 54, subTier: b.subTier, numeric: b.numeric, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: b.subTier === 0 };
+  }
+  if (name === 'starting-style') return { tier: 55, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+  if (name === 'keyframes' || name === '-webkit-keyframes' || name === '-moz-keyframes') {
+    const kfName = lowerPrelude.replace(/^['"]|['"]$/g, '');
+    return { tier: 60, subTier: 0, numeric: 0, group: kfName, variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: kfName, preserveOrder: false };
+  }
+  return { tier: 70, subTier: 0, numeric: 0, group: '', variantKind: 0, pseudoRank: 0, spec: [0, 0, 0], alpha: '', preserveOrder: true };
+}
+
+function compareRuleKeys(a: RuleSortKey, b: RuleSortKey): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.subTier !== b.subTier) return a.subTier - b.subTier;
+  if (a.numeric !== b.numeric) return a.numeric - b.numeric;
+  if (a.preserveOrder && b.preserveOrder) return 0;
+  if (a.group !== b.group) return a.group.localeCompare(b.group);
+  if (a.variantKind !== b.variantKind) return a.variantKind - b.variantKind;
+  if (a.pseudoRank !== b.pseudoRank) return a.pseudoRank - b.pseudoRank;
+  const sp = compareSpecificity(a.spec, b.spec);
+  if (sp !== 0) return sp;
+  return a.alpha.localeCompare(b.alpha);
+}
+
+function computeStarfallTemplateDepths(stmts: readonly Statement[]): Map<string, number> {
+  const parents = new Map<string, string[]>();
+  for (const s of stmts) {
+    if (s.kind !== 'AtRule' || s.name !== 'template') continue;
+    const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)(?:\([^)]*\))?(?:\s+extends\s+([^{;]+?))?(?:\s+implements\b|$)/i.exec(s.prelude.trim());
+    if (!m) continue;
+    const name = m[1];
+    const ext = m[2] ? m[2].split(',').map((p) => p.trim()).filter(Boolean) : [];
+    parents.set(name, ext);
+  }
+  const depths = new Map<string, number>();
+  const depthOf = (name: string, stack: Set<string>): number => {
+    if (depths.has(name)) return depths.get(name)!;
+    if (stack.has(name)) return 0;
+    stack.add(name);
+    let maxParent = -1;
+    for (const p of parents.get(name) ?? []) {
+      if (parents.has(p)) {
+        const d = depthOf(p, stack);
+        if (d > maxParent) maxParent = d;
+      }
+    }
+    stack.delete(name);
+    const res = maxParent + 1;
+    depths.set(name, res);
+    return res;
+  };
+  for (const name of parents.keys()) depthOf(name, new Set());
+  return depths;
+}
+
+interface AttachedItem {
+  stmt: Statement;
+  sliceStart: number;
+  sliceEnd: number;
+  leadingComments: string;
+  trailingComment: string;
+  barrierBefore: boolean;
+}
+
+function isCompactStatement(stmt: Statement): boolean {
+  if (stmt.kind === 'Declaration' && !stmt.nestedBody) return true;
+  if (stmt.kind === 'AtRule' && !stmt.body) {
+    return COMPACT_AT_RULES.has(stmt.name.toLowerCase()) || stmt.name.toLowerCase() === 'layer';
+  }
+  return false;
+}
+
+function hasBlankLineBetween(src: string, from: number, to: number): boolean {
+  return /\r?\n[ \t]*\r?\n/.test(src.slice(from, to));
+}
+
+function attachComments(
+  src: string,
+  stmts: readonly Statement[],
+  allComments: readonly Comment[],
+  regionStart: number,
+  regionEnd: number,
+  isTopLevel: boolean,
+): AttachedItem[] {
+  const comments = allComments.filter((c) => c.start >= regionStart && c.end <= regionEnd);
+  const items: AttachedItem[] = [];
+  let prevEnd = regionStart;
+  let cIdx = 0;
+
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i];
+    while (cIdx < comments.length && comments[cIdx].end <= prevEnd) cIdx++;
+
+    // Collect comments sitting between `prevEnd` and `stmt.start`
+    const beforeComments: Comment[] = [];
+    while (cIdx < comments.length && comments[cIdx].end <= stmt.start) {
+      beforeComments.push(comments[cIdx++]);
+    }
+
+    let barrierBefore = false;
+    let attachFromIdx = 0;
+
+    if (isTopLevel && i === 0 && beforeComments.length > 0) {
+      // Pin file-header / license comments separated by a blank line above the first statement
+      let pinnedUntil = -1;
+      for (let k = 0; k < beforeComments.length; k++) {
+        const nextStart = k + 1 < beforeComments.length ? beforeComments[k + 1].start : stmt.start;
+        if (beforeComments[k].text.startsWith('/*!') || hasBlankLineBetween(src, beforeComments[k].end, nextStart)) {
+          pinnedUntil = k;
+        }
+      }
+      attachFromIdx = pinnedUntil + 1;
+    }
+
+    // Never reorder across `#region` / `#endregion` folding markers
+    for (let k = attachFromIdx; k < beforeComments.length; k++) {
+      if (REGION_COMMENT_RE.test(beforeComments[k].text)) {
+        barrierBefore = true;
+        attachFromIdx = k + 1;
+      }
+    }
+
+    const attached = beforeComments.slice(attachFromIdx);
+    const sliceStart = attached.length > 0 ? attached[0].start : stmt.start;
+    const leadingComments = attached.length > 0 ? src.slice(attached[0].start, stmt.start) : '';
+
+    // Check for inline trailing comment on the same line after `stmt.end`
+    let sliceEnd = stmt.end;
+    let trailingComment = '';
+    const nextStmtStart = i + 1 < stmts.length ? stmts[i + 1].start : regionEnd;
+    let tIdx = cIdx;
+    while (tIdx < comments.length && comments[tIdx].start < stmt.end) tIdx++;
+    if (tIdx < comments.length && comments[tIdx].end <= nextStmtStart) {
+      const gap = src.slice(stmt.end, comments[tIdx].start);
+      if (/^[ \t]*$/.test(gap)) {
+        sliceEnd = comments[tIdx].end;
+        trailingComment = src.slice(stmt.end, sliceEnd);
+        cIdx = tIdx + 1;
+      }
+    }
+
+    items.push({ stmt, sliceStart, sliceEnd, leadingComments, trailingComment, barrierBefore });
+    prevEnd = sliceEnd;
+  }
+
+  return items;
+}
+
+function lineIndentAt(src: string, offset: number): string {
+  const ls = src.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  return src.slice(ls, offset).replace(/[^\t ]/g, '');
+}
+
+function sortBlockRange(
+  doc: Doc,
+  stmts: readonly Statement[],
+  regionStart: number,
+  regionEnd: number,
+  order: SortOrder,
+  eol: string,
+  isTopLevel: boolean,
+  parentAt: string | undefined,
+  allowReorder: boolean,
+  depth: number,
+): string {
+  const rawSlice = doc.src.slice(regionStart, regionEnd);
+  if (stmts.length === 0 || depth > 64) return rawSlice;
+
+  const hasControlFlow = stmts.some((s) => s.kind === 'AtRule' && CONTROL_FLOW_AT_RULES.has(s.name.toLowerCase()));
+  const canReorderBlock = allowReorder && !hasControlFlow;
+  const items = attachComments(doc.src, stmts, doc.comments, regionStart, regionEnd, isTopLevel);
+  const templateDepths = doc.dialect === 'starfall' ? computeStarfallTemplateDepths(stmts) : new Map<string, number>();
+
+  const transformNodeText = (stmt: Statement): string => {
+    if (stmt.kind === 'Declaration') {
+      if (!stmt.nestedBody || stmt.nestedBody.length === 0) {
+        return doc.src.slice(stmt.start, stmt.end);
+      }
+      const openBrace = doc.src.indexOf('{', stmt.valueSpan.start);
+      const closeBrace = doc.src.lastIndexOf('}', stmt.end);
+      if (openBrace < 0 || closeBrace <= openBrace) return doc.src.slice(stmt.start, stmt.end);
+      const inner = sortBlockRange(doc, stmt.nestedBody, openBrace + 1, closeBrace, order, eol, false, parentAt, true, depth + 1);
+      return `${doc.src.slice(stmt.start, openBrace + 1)}${inner}${doc.src.slice(closeBrace, stmt.end)}`;
+    }
+    if (stmt.kind === 'Rule') {
+      if (stmt.body.length === 0 || stmt.bodySpan.end <= stmt.bodySpan.start + 1) {
+        return doc.src.slice(stmt.start, stmt.end);
+      }
+      const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, parentAt, true, depth + 1);
+      return `${doc.src.slice(stmt.start, stmt.bodySpan.start + 1)}${inner}${doc.src.slice(stmt.bodySpan.end - 1, stmt.end)}`;
+    }
+    if (!stmt.body || !stmt.bodySpan || stmt.body.length === 0 || stmt.bodySpan.end <= stmt.bodySpan.start + 1) {
+      return doc.src.slice(stmt.start, stmt.end);
+    }
+    const lowerName = stmt.name.toLowerCase();
+    const isKeyframes = lowerName === 'keyframes' || lowerName === '-webkit-keyframes' || lowerName === '-moz-keyframes';
+    const inner = sortBlockRange(doc, stmt.body, stmt.bodySpan.start + 1, stmt.bodySpan.end - 1, order, eol, false, lowerName, !isKeyframes, depth + 1);
+    return `${doc.src.slice(stmt.start, stmt.bodySpan.start + 1)}${inner}${doc.src.slice(stmt.bodySpan.end - 1, stmt.end)}`;
+  };
+
+  // Partition into contiguous sortable segments split by `#region` markers, `@apply`/`@include`/`@extend`/`@parent` barriers,
+  // and mixed declaration-vs-rule boundaries inside blocks so cascade order is preserved.
+  interface Segment {
+    kind: 'decls' | 'rules' | 'barrier';
+    items: AttachedItem[];
+  }
+  const segments: Segment[] = [];
+  for (const item of items) {
+    const isPlainDecl = item.stmt.kind === 'Declaration' && !item.stmt.nestedBody;
+    const isBarrier = !isTopLevel && item.stmt.kind === 'AtRule' && BARRIER_AT_RULES.has(item.stmt.name.toLowerCase());
+    const segKind: Segment['kind'] = isBarrier ? 'barrier' : (isPlainDecl && !isTopLevel) ? 'decls' : 'rules';
+    const prev = segments[segments.length - 1];
+    if (!prev || prev.kind !== segKind || segKind === 'barrier' || item.barrierBefore) {
+      segments.push({ kind: segKind, items: [item] });
+    } else {
+      prev.items.push(item);
+    }
+  }
+
+  let out = '';
+  let cursor = regionStart;
+
+  for (const seg of segments) {
+    const first = seg.items[0];
+    const last = seg.items[seg.items.length - 1];
+    out += doc.src.slice(cursor, first.sliceStart);
+
+    if (seg.kind === 'barrier' || seg.items.length === 1) {
+      const only = seg.items[0];
+      out += `${only.leadingComments}${transformNodeText(only.stmt)}${only.trailingComment}`;
+    } else if (seg.kind === 'decls') {
+      const origSpan = doc.src.slice(first.sliceStart, last.sliceEnd);
+      const isSingleLine = !origSpan.includes('\n');
+      const indent = lineIndentAt(doc.src, first.sliceStart);
+      const rendered = seg.items.map((it) => {
+        const decl = it.stmt as Declaration;
+        const prop = decl.property;
+        const isPreprocVar = prop.startsWith('$') || prop.startsWith('@');
+        const body = transformNodeText(decl).trim();
+        const withSemi = body.endsWith(';') ? body : `${body};`;
+        const lead = it.leadingComments
+          ? (isSingleLine && !it.leadingComments.includes('\n')
+              ? `${it.leadingComments.trimEnd()} `
+              : `${it.leadingComments.trimEnd()}${eol}${indent}`)
+          : '';
+        return {
+          decl,
+          isPreprocVar,
+          text: `${lead}${withSemi}${it.trailingComment}`,
+        };
+      });
+      const sorted = canReorderBlock
+        ? [...rendered].sort((a, b) => {
+            // Preserve relative order among SCSS `$var` / Less `@var` declarations (`$b: $a;`)
+            if (a.isPreprocVar && b.isPreprocVar) return 0;
+            const [ra, na] = sortRank(a.decl.property, order);
+            const [rb, nb] = sortRank(b.decl.property, order);
+            return ra !== rb ? ra - rb : na.localeCompare(nb);
+          })
+        : rendered;
+      out += sorted.map((s) => s.text).join(isSingleLine ? ' ' : `${eol}${indent}`);
+    } else {
+      const indent = lineIndentAt(doc.src, first.sliceStart);
+      const rendered = seg.items.map((it) => {
+        const key = classifyStatement(it.stmt, doc.dialect, parentAt, templateDepths);
+        const lead = it.leadingComments ? `${it.leadingComments.trim()}${eol}${indent}` : '';
+        return {
+          stmt: it.stmt,
+          key,
+          compact: isCompactStatement(it.stmt),
+          text: `${lead}${transformNodeText(it.stmt).trim()}${it.trailingComment}`,
+        };
+      });
+      const sorted = canReorderBlock
+        ? [...rendered].sort((a, b) => compareRuleKeys(a.key, b.key))
+        : rendered;
+      let joined = '';
+      for (let i = 0; i < sorted.length; i++) {
+        if (i > 0) {
+          const prev = sorted[i - 1];
+          const cur = sorted[i];
+          const sameCompactGroup = prev.compact && cur.compact && prev.key.tier === cur.key.tier;
+          joined += sameCompactGroup ? `${eol}${indent}` : `${eol}${eol}${indent}`;
+        }
+        joined += sorted[i].text;
+      }
+      out += joined;
+    }
+
+    cursor = last.sliceEnd;
+  }
+
+  out += doc.src.slice(cursor, regionEnd);
+  return out;
+}
+
+/**
+ * Sorts CSS / SCSS / Less / StarfallCSS rules logically (prelude -> tokens/reset -> definitions ->
+ * base elements -> components grouped by root with LVHA pseudo order -> IDs -> layered/conditional
+ * `@media` breakpoints -> `@starting-style` -> `@keyframes`) AND sorts declarations inside every rule
+ * using the configured property order (`concentric` or `alphabetical`), preserving comments,
+ * `#region` markers, control-flow blocks, and cascade-critical ordering invariants.
+ */
+export function sortPropertiesAndRules(doc: Doc, order: SortOrder): TextEdit | undefined {
+  if (doc.errors.length > 0 || doc.ast.body.length === 0) return undefined;
+  const eol = doc.src.includes('\r\n') ? '\r\n' : '\n';
+  const next = sortBlockRange(doc, doc.ast.body, 0, doc.src.length, order, eol, true, undefined, true, 0);
+  if (next === doc.src) return undefined;
+  return {
+    span: { start: 0, end: doc.src.length },
+    newText: next,
+  };
 }
 
 /** Converts all `px` -> `rem` (or `rem` -> `px`) values within a document. */

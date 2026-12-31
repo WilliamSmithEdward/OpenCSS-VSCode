@@ -14,6 +14,7 @@
   "walkthroughs.start.steps.format.title": "Format & Sort Properties",
   "walkthroughs.start.steps.format.description": "Use the token-verified formatter and Concentric or alphabetical property sorting.\n[Format CSS Files...](command:opencss.formatFiles)",
   "colors.todoForeground.description": "Color of TODO, FIXME, HACK, XXX, and BUG keywords in CSS comments.",
+  "commands.sortPropertiesAndRules.title": "Sort Properties and Rules",
   "commands.sortProperties.title": "Sort CSS Properties",
   "commands.convertPxRem.title": "Convert px <-> rem in File",
   "commands.formatFiles.title": "Format CSS Files...",

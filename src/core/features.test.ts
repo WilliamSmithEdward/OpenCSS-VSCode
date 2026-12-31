@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties } from './actions';
+import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, sortPropertiesAndRules } from './actions';
 import { checkDoc, DEFAULT_SEVERITY } from './checks';
 import { contrastRatio, findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
@@ -580,5 +580,124 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(contrastProbs).toHaveLength(1);
     expect(curSf.src.slice(contrastProbs[0].start - 20, contrastProbs[0].end + 20)).toContain('#777777');
     expect(contrastProbs[0].start).toBeGreaterThan(curSf.src.indexOf('genuinely-bad'));
+  });
+
+  it('sorts CSS/SCSS/StarfallCSS properties and rules logically while preserving cascade invariants and comments', () => {
+    // 1. Full stylesheet logical tiers: license header, @charset, @layer order, @import, :root, element LVHA,
+    //    BEM component grouping + LVHA pseudos, IDs, @media mobile-first ascending + print last, @keyframes alphabetical
+    const messyCss = [
+      '/*! License Header */',
+      '',
+      '@keyframes zoom-in { to { transform: scale(1); } from { transform: scale(0.9); } }',
+      '',
+      '@media print { .card { color: black; } }',
+      '@media (min-width: 1024px) { .card { padding: 24px; display: grid; } }',
+      '@media (min-width: 640px) { .card { padding: 16px; display: flex; } }',
+      '',
+      '#app { margin: 0; display: block; }',
+      '',
+      '.card__body { color: gray; display: block; }',
+      '/* Primary button */',
+      '.btn:active { opacity: 0.8; }',
+      '.btn:hover { opacity: 0.9; }',
+      '.btn--primary { color: white; background: blue; }',
+      '.btn { padding: 8px; display: inline-flex; }',
+      '.card { z-index: 2; position: relative; }',
+      '',
+      'a:hover { text-decoration: underline; }',
+      'a { color: blue; }',
+      '',
+      ':root { --space: 8px; --accent: blue; }',
+      '@import "./reset.css";',
+      '@layer reset, base, components;',
+      '@charset "UTF-8";',
+      '',
+    ].join('\n');
+
+    const doc = openDoc('file:///messy.css', messyCss);
+    const edit = sortPropertiesAndRules(doc, 'concentric');
+    expect(edit).toBeDefined();
+    const sorted = edit!.newText;
+
+    // Pinned license header stays at top, leading comment moves with `.btn:active`
+    expect(sorted.startsWith('/*! License Header */')).toBe(true);
+    expect(sorted.indexOf('/* Primary button */')).toBeLessThan(sorted.indexOf('.btn:active'));
+
+    // Tier order: @charset -> @layer order -> @import -> :root -> a -> a:hover -> .btn -> .btn:hover -> .btn:active -> .btn--primary -> .card -> .card__body -> #app -> @media 640 -> @media 1024 -> @media print -> @keyframes
+    const orderMarkers = [
+      '@charset "UTF-8";',
+      '@layer reset, base, components;',
+      '@import "./reset.css";',
+      ':root {',
+      'a {',
+      'a:hover {',
+      '.btn {',
+      '.btn:hover {',
+      '.btn:active {',
+      '.btn--primary {',
+      '.card {',
+      '.card__body {',
+      '#app {',
+      '@media (min-width: 640px)',
+      '@media (min-width: 1024px)',
+      '@media print',
+      '@keyframes zoom-in',
+    ];
+    for (let i = 1; i < orderMarkers.length; i++) {
+      const prevIdx = sorted.indexOf(orderMarkers[i - 1]);
+      const curIdx = sorted.indexOf(orderMarkers[i]);
+      expect(prevIdx, `Missing '${orderMarkers[i - 1]}'`).toBeGreaterThanOrEqual(0);
+      expect(curIdx, `Missing '${orderMarkers[i]}'`).toBeGreaterThan(prevIdx);
+    }
+
+    // Properties inside rules AND inside @media are sorted concentrically (`position` before `z-index`, `display` before `padding`)
+    expect(sorted.indexOf('position: relative;')).toBeLessThan(sorted.indexOf('z-index: 2;'));
+    expect(sorted.indexOf('display: inline-flex;')).toBeLessThan(sorted.indexOf('padding: 8px;'));
+    // Keyframe stops `to` / `from` keep their original order inside @keyframes
+    expect(sorted.indexOf('to {')).toBeLessThan(sorted.indexOf('from {'));
+
+    // Idempotent: running a second time produces no further edits
+    const second = sortPropertiesAndRules(openDoc('file:///messy.css', sorted), 'concentric');
+    expect(second).toBeUndefined();
+
+    // 2. Duplicate selectors preserve original cascade order; #region barriers keep sections intact
+    const dupAndRegion = [
+      '/* #region Buttons */',
+      '.z { color: red; }',
+      '.a { color: blue; }',
+      '/* #endregion */',
+      '.dup { color: red; }',
+      '.dup { color: green; }',
+    ].join('\n');
+    const dupRes = sortPropertiesAndRules(openDoc('file:///reg.css', dupAndRegion), 'concentric')!.newText;
+    expect(dupRes.indexOf('.a {')).toBeLessThan(dupRes.indexOf('.z {'));
+    expect(dupRes.indexOf('.z {')).toBeLessThan(dupRes.indexOf('/* #endregion */'));
+    expect(dupRes.indexOf('color: red;')).toBeLessThan(dupRes.indexOf('color: green;'));
+
+    // 3. StarfallCSS `.sf.css`: parent @template before extending child, and logical @slot -> @variant -> @state LVHA -> @md -> @dark
+    const sfMessy = [
+      '@template child-card extends base-card {',
+      '  @dark { color: white; }',
+      '  @md { padding: 24px; }',
+      '  @state disabled { opacity: 0.5; }',
+      '  @state hover { opacity: 0.9; }',
+      '  @variant primary + lg { padding: 12px; }',
+      '  @variant primary { color: blue; }',
+      '  @slot header { font-weight: 700; display: flex; }',
+      '}',
+      '@template base-card {',
+      '  padding: 8px;',
+      '  display: block;',
+      '}',
+    ].join('\n');
+    const sfSorted = sortPropertiesAndRules(openDoc('file:///ui.sf.css', sfMessy, 'starfall'), 'concentric')!.newText;
+    expect(sfSorted.indexOf('@template base-card')).toBeLessThan(sfSorted.indexOf('@template child-card'));
+    expect(sfSorted.indexOf('@slot header')).toBeLessThan(sfSorted.indexOf('@variant primary {'));
+    expect(sfSorted.indexOf('@variant primary {')).toBeLessThan(sfSorted.indexOf('@variant primary + lg'));
+    expect(sfSorted.indexOf('@variant primary + lg')).toBeLessThan(sfSorted.indexOf('@state hover'));
+    expect(sfSorted.indexOf('@state hover')).toBeLessThan(sfSorted.indexOf('@state disabled'));
+    expect(sfSorted.indexOf('@state disabled')).toBeLessThan(sfSorted.indexOf('@md'));
+    expect(sfSorted.indexOf('@md')).toBeLessThan(sfSorted.indexOf('@dark'));
+    expect(sfSorted.indexOf('display: block;')).toBeLessThan(sfSorted.indexOf('padding: 8px;'));
   });
 });

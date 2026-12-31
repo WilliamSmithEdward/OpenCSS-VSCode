@@ -7,7 +7,7 @@ import { open } from 'node:fs/promises';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import {
-  codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, type SortOrder,
+  codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, sortPropertiesAndRules, type SortOrder,
 } from './core/actions';
 import { pathAt } from './core/ast';
 import { checkDoc, DIAGNOSTIC_CODES, type Severity, type UnusedCheckKind } from './core/checks';
@@ -1294,6 +1294,22 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   });
 
   // Commands
+  const sortRulesCmd = vscode.commands.registerCommand('opencss.sortPropertiesAndRules', async () => {
+    const ed = vscode.window.activeTextEditor;
+    if (!ed || !isStyleLanguage(ed.document.languageId)) return;
+    const doc = workspace.doc(ed.document);
+    if (doc.errors.length > 0) {
+      void vscode.window.setStatusBarMessage(vscode.l10n.t('Fix syntax errors before sorting rules.'), 3000);
+      return;
+    }
+    const order = vscode.workspace.getConfiguration('opencss', ed.document.uri).get<SortOrder>('format.sortOrder', 'concentric');
+    const edit = sortPropertiesAndRules(doc, order);
+    if (!edit) return;
+    const wsEdit = new vscode.WorkspaceEdit();
+    wsEdit.replace(ed.document.uri, rangeOf(doc, edit.span), edit.newText);
+    await vscode.workspace.applyEdit(wsEdit);
+  });
+
   const sortCmd = vscode.commands.registerCommand('opencss.sortProperties', async () => {
     const ed = vscode.window.activeTextEditor;
     if (!ed || !isStyleLanguage(ed.document.languageId)) return;
@@ -1591,6 +1607,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     markupDefinition,
     markupCodeAction,
     starfallExplainCmd,
+    sortRulesCmd,
     sortCmd,
     convertPxRemCmd,
     organizeImportsCmd,

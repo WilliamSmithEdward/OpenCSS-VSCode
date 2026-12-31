@@ -26,6 +26,13 @@ type Row = ActionRow | StatusRow;
 const ACTIONS: readonly ActionRow[] = [
   {
     kind: 'action',
+    label: 'Sort Properties and Rules',
+    tip: 'Logically sort CSS rules (prelude, tokens/reset, elements, components with LVHA pseudos, IDs, breakpoints, @keyframes) and properties inside every rule.',
+    icon: 'sort-precedence',
+    command: 'opencss.sortPropertiesAndRules',
+  },
+  {
+    kind: 'action',
     label: 'Sort CSS Properties',
     tip: 'Sort declarations in the active stylesheet using Concentric or alphabetical order.',
     icon: 'list-ordered',

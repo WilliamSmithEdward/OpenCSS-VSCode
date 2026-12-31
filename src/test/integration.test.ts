@@ -203,6 +203,26 @@ suite('OpenCSS VS Code integration', () => {
     );
   });
 
+  test('sorts CSS properties and rules logically via opencss.sortPropertiesAndRules', async () => {
+    const doc = await vscode.workspace.openTextDocument({
+      language: 'css',
+      content: [
+        '.z-card { z-index: 5; position: relative; }',
+        '.a-btn:hover { opacity: 0.9; }',
+        '.a-btn { padding: 8px; display: flex; }',
+        ':root { --ink: #fff; }',
+      ].join('\n'),
+    });
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand('opencss.sortPropertiesAndRules');
+    const out = doc.getText();
+    assert.ok(out.indexOf(':root') < out.indexOf('.a-btn {'), 'Expected :root before .a-btn');
+    assert.ok(out.indexOf('.a-btn {') < out.indexOf('.a-btn:hover'), 'Expected .a-btn before .a-btn:hover');
+    assert.ok(out.indexOf('.a-btn:hover') < out.indexOf('.z-card'), 'Expected .a-btn group before .z-card');
+    assert.ok(out.indexOf('display: flex;') < out.indexOf('padding: 8px;'), 'Expected Concentric property order inside .a-btn');
+    assert.ok(out.indexOf('position: relative;') < out.indexOf('z-index: 5;'), 'Expected Concentric property order inside .z-card');
+  });
+
   test('has no unresolved %key% placeholders in package.json', () => {
     const root = join(__dirname, '../..');
     const pkg = readFileSync(join(root, 'package.json'), 'utf8');
