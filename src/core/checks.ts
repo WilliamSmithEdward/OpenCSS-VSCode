@@ -10,6 +10,7 @@ import { AT_RULES, closestInSet, closestProperty, KNOWN_PROPERTIES, PROPERTIES, 
 import type { Index } from './index';
 import type { Comment } from './lexer';
 import { STARFALL_DIRECTIVE_MAP } from './starfall';
+import { toCamelCase } from './words';
 
 export type Severity = 'error' | 'warning' | 'info' | 'hint' | 'off';
 
@@ -29,7 +30,8 @@ export type ProblemCode =
   | 'unknown-pseudo'
   | 'unknown-custom-property'
   | 'unused-symbol'
-  | 'unused-custom-property';
+  | 'unused-custom-property'
+  | 'unused-selector';
 
 export const DIAGNOSTIC_CODES: readonly ProblemCode[] = [
   'unknown-property',
@@ -48,6 +50,7 @@ export const DIAGNOSTIC_CODES: readonly ProblemCode[] = [
   'unknown-custom-property',
   'unused-symbol',
   'unused-custom-property',
+  'unused-selector',
 ] as const;
 
 const DEFAULT_SEVERITY: Readonly<Record<ProblemCode, Severity>> = {
@@ -67,6 +70,7 @@ const DEFAULT_SEVERITY: Readonly<Record<ProblemCode, Severity>> = {
   'unknown-custom-property': 'hint',
   'unused-symbol': 'hint',
   'unused-custom-property': 'off',
+  'unused-selector': 'off',
 };
 
 export interface Problem {
@@ -79,7 +83,21 @@ export interface Problem {
   unnecessary?: boolean;
 }
 
-export type UnusedCheckKind = 'keyframes' | 'scss-mixin' | 'scss-function' | 'scss-placeholder' | 'sf-macro' | 'custom-property';
+export type UnusedCheckKind =
+  | 'keyframes'
+  | 'scss-mixin'
+  | 'scss-function'
+  | 'scss-placeholder'
+  | 'scss-var'
+  | 'sf-macro'
+  | 'sf-interface'
+  | 'sf-template'
+  | 'sf-variant'
+  | 'sf-slot'
+  | 'container'
+  | 'custom-property'
+  | 'class'
+  | 'id';
 
 export interface CheckOptions {
   problems?: boolean;
@@ -88,6 +106,12 @@ export interface CheckOptions {
   workspaceIndexed?: boolean;
   /** Optional O(1) workspace reference check (Bloom-filter backed) for dead-code detection. */
   isSymbolUsed?: (kind: UnusedCheckKind, name: string) => boolean;
+  /** True when the current stylesheet is a CSS Module (`*.module.css` / `*.module.scss` / `*.module.less`). */
+  isCssModule?: boolean;
+  /** Optional O(1) Bloom-filter check across workspace HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS files. */
+  isCodeWordUsed?: (word: string) => boolean;
+  /** Optional O(1) Bloom-filter check across *other* indexed workspace stylesheets (excluding current file). */
+  isWordInOtherStylesheets?: (word: string) => boolean;
 }
 
 const DESCRIPTOR_ONLY_AT_RULES = new Set([
@@ -148,10 +172,22 @@ const KNOWN_PSEUDOS = new Set<string>([
 const STATIC_POSITION_NOOP = new Set(['z-index', 'top', 'right', 'bottom', 'left', 'inset', 'inset-inline', 'inset-block', 'inset-inline-start', 'inset-inline-end', 'inset-block-start', 'inset-block-end']);
 const INLINE_DISPLAY_NOOP = new Set(['width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'margin-top', 'margin-bottom', 'margin-block', 'margin-block-start', 'margin-block-end']);
 const NON_FLEX_GRID_NOOP = new Set(['flex-direction', 'flex-wrap', 'flex-flow', 'justify-content', 'align-items', 'align-content', 'gap', 'row-gap', 'column-gap', 'grid-template-columns', 'grid-template-rows', 'grid-template-areas', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows']);
+const CONTENTS_DISPLAY_NOOP = new Set([
+  'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'margin-inline', 'margin-block',
+  'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'padding-inline', 'padding-block',
+  'border', 'border-width', 'border-style', 'border-color', 'border-radius',
+  'background', 'background-color', 'background-image',
+]);
+const EMPTY_WRAPPER_AT_RULES = new Set(['media', 'supports', 'container', 'scope', 'starting-style']);
+const CONTAINER_NAME_KEYWORDS = new Set(['none', 'inherit', 'initial', 'unset', 'revert', 'revert-layer', 'normal', 'size', 'inline-size', 'scroll-state']);
+const PROGRESSIVE_VAL_RE = /(?:-webkit-|-moz-|-ms-|\benv\(|\boklch\(|\boklab\(|\bcolor-mix\(|\blight-dark\(|\bclamp\(|\d(?:dvh|svh|lvh|cqw|cqh|cqi|cqb)\b)/i;
 
 const VAR_NO_FALLBACK_RE = /\bvar\(\s*(--[a-zA-Z0-9_-]+)\s*\)/g;
 const HEX_TOKEN_RE = /(?:^|[\s,(/])#([a-zA-Z0-9_-]+)/g;
 const PSEUDO_SCAN_RE = /(:{1,2})([a-zA-Z][a-zA-Z0-9_-]*)/g;
+const CLASS_SELECTOR_RE = /(?<![0-9\\])\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+const ID_SELECTOR_RE = /(?<!\\)#([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
 
 function buildLineStarts(src: string): number[] {
   const starts = [0];
@@ -211,6 +247,30 @@ export function checkDoc(
   const ignores = starts ? buildIgnoreMap(comments, starts) : undefined;
   const overrides = options.severityOverrides ?? {};
   const hasKeyframes = index.hasKind('keyframes');
+  const checkGlobalSelectors = (overrides['unused-selector'] ?? DEFAULT_SEVERITY['unused-selector']) !== 'off';
+  const reportedDeadSelectors = new Set<string>();
+  let cachedCommentless: string | undefined;
+  const commentlessTailAfter = (offset: number): string => {
+    if (cachedCommentless === undefined) {
+      // Mask comments with equal-length spaces so substring offsets match `src`
+      if (comments.length === 0) {
+        cachedCommentless = src;
+      } else {
+        const parts: string[] = [];
+        let cursor = 0;
+        for (const c of comments) {
+          if (c.start > cursor) parts.push(src.slice(cursor, c.start));
+          if (c.end > cursor) {
+            parts.push(' '.repeat(c.end - Math.max(cursor, c.start)));
+            cursor = c.end;
+          }
+        }
+        if (cursor < src.length) parts.push(src.slice(cursor));
+        cachedCommentless = parts.join('');
+      }
+    }
+    return cachedCommentless.slice(offset);
+  };
   const out: Problem[] = [];
 
   const emit = (code: ProblemCode, message: string, start: number, end: number, suggestion?: string, unnecessary?: boolean): void => {
@@ -315,9 +375,63 @@ export function checkDoc(
     }
   }
 
-  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0): void {
+  function maskGlobalAndBrackets(raw: string): string {
+    const base = maskBracketsAndStrings(raw);
+    if (!base.includes(':global')) return base;
+    let res = '';
+    let i = 0;
+    while (i < base.length) {
+      if (base.startsWith(':global(', i)) {
+        let depth = 0;
+        let j = i + 7;
+        for (; j < base.length; j++) {
+          if (base[j] === '(') depth++;
+          else if (base[j] === ')') {
+            depth--;
+            if (depth === 0) { j++; break; }
+          }
+        }
+        res += ' '.repeat(j - i);
+        i = j;
+      } else if (base.startsWith(':global', i) && (i + 7 >= base.length || /[\s,>+~]/.test(base[i + 7]))) {
+        // Switch-form `:global .a .b` stays global until `:local` or `,`
+        let j = i + 7;
+        while (j < base.length && base[j] !== ',' && !base.startsWith(':local', j)) j++;
+        res += ' '.repeat(j - i);
+        i = j;
+      } else {
+        res += base[i++];
+      }
+    }
+    return res;
+  }
+
+  function extractScssUseNamespace(prelude: string): string | undefined {
+    if (/\bas\s+\*/.test(prelude) || /\bwith\s*\(/.test(prelude)) return undefined;
+    // Explicit `as <alias>` always binds a namespace intentionally
+    const asMatch = /\bas\s+([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(prelude);
+    if (asMatch) return asMatch[1];
+    // Built-in `sass:*` modules never emit CSS side effects; skip un-aliased local partials (e.g. `@use './reset';`)
+    const sassMatch = /['"]sass:([a-zA-Z_-][a-zA-Z0-9_-]*)['"]/i.exec(prelude);
+    return sassMatch ? sassMatch[1] : undefined;
+  }
+
+  function hasNamespaceRef(text: string, ns: string): boolean {
+    const needle = `${ns}.`;
+    let pos = 0;
+    while ((pos = text.indexOf(needle, pos)) >= 0) {
+      const prev = pos > 0 ? text.charCodeAt(pos - 1) : 0;
+      const prevIsIdent = (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95 || prev === 45;
+      if (!prevIsIdent) return true;
+      pos += needle.length;
+    }
+    return false;
+  }
+
+  function checkBlock(stmts: readonly Statement[], parentAt?: string, nestedPropPrefix?: string, depth = 0, inGlobal = false): void {
     if (depth > 128) return;
     const seenProps = new Map<string, Declaration>();
+    const siblingRuleProps = new Map<string, Map<string, Declaration>>();
     let fgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
     let bgColor: { decl: Declaration; color: NonNullable<ReturnType<typeof parseColor>> } | undefined;
     let hasAtHelper = false;
@@ -325,6 +439,7 @@ export function checkDoc(
     for (const stmt of stmts) {
       if (stmt.kind === 'Rule') {
         checkSelectorPseudos(stmt);
+        const childInGlobal = inGlobal || /^:global(?:\s|$)/.test(stmt.selector.trim());
         if (ast.dialect === 'scss' && options.isSymbolUsed && stmt.selector.includes('%')) {
           const maskedSel = maskBracketsAndStrings(stmt.selector);
           const phRe = /(?:^|[\s,>+~(])(%[a-zA-Z_-][a-zA-Z0-9_-]*)/g;
@@ -338,12 +453,86 @@ export function checkDoc(
             }
           }
         }
+        // Cross-stack dead selector checks: CSS Module classes (enabled by default) & global classes/IDs (opt-in)
+        if (!inGlobal && options.isCodeWordUsed && (options.isCssModule || checkGlobalSelectors) && !stmt.selector.includes('#{') && !stmt.selector.includes('@{')) {
+          const maskedSel = maskGlobalAndBrackets(stmt.selector);
+          if (maskedSel.includes('.')) {
+            CLASS_SELECTOR_RE.lastIndex = 0;
+            let cm: RegExpExecArray | null;
+            while ((cm = CLASS_SELECTOR_RE.exec(maskedSel)) !== null) {
+              const clsName = cm[1];
+              const dedupKey = `.${clsName}`;
+              if (reportedDeadSelectors.has(dedupKey)) continue;
+              const camel = toCamelCase(clsName);
+              const usedInCode = options.isCodeWordUsed(clsName) || (camel !== clsName && options.isCodeWordUsed(camel));
+              const usedInOtherCss = options.isWordInOtherStylesheets?.(clsName) ?? false;
+              if (!usedInCode && !usedInOtherCss) {
+                reportedDeadSelectors.add(dedupKey);
+                const start = stmt.selectorSpan.start + cm.index;
+                if (options.isCssModule) {
+                  emit('unused-symbol', `CSS Module class '.${clsName}' appears unused in workspace code`, start, start + 1 + clsName.length, undefined, true);
+                } else if (checkGlobalSelectors) {
+                  emit('unused-selector', `Class selector '.${clsName}' appears unreferenced across workspace markup and scripts`, start, start + 1 + clsName.length, undefined, true);
+                }
+              }
+            }
+          }
+          if (checkGlobalSelectors && !options.isCssModule && maskedSel.includes('#')) {
+            ID_SELECTOR_RE.lastIndex = 0;
+            let im: RegExpExecArray | null;
+            while ((im = ID_SELECTOR_RE.exec(maskedSel)) !== null) {
+              const idName = im[1];
+              const dedupKey = `#${idName}`;
+              if (reportedDeadSelectors.has(dedupKey)) continue;
+              const usedInCode = options.isCodeWordUsed(idName);
+              const usedInOtherCss = options.isWordInOtherStylesheets?.(idName) ?? false;
+              if (!usedInCode && !usedInOtherCss) {
+                reportedDeadSelectors.add(dedupKey);
+                const start = stmt.selectorSpan.start + im.index;
+                emit('unused-selector', `ID selector '#${idName}' appears unreferenced across workspace markup and scripts`, start, start + 1 + idName.length, undefined, true);
+              }
+            }
+          }
+        }
         if (stmt.body.length === 0) {
           if (ast.dialect !== 'starfall') {
             emit('empty-ruleset', `Empty ruleset '${stmt.selector}'`, stmt.selectorSpan.start, stmt.selectorSpan.end, undefined, true);
           }
         } else {
-          checkBlock(stmt.body, parentAt, undefined, depth + 1);
+          // Track unconditional duplicate properties across identical sibling single-selector leaf rules
+          const normSel = stmt.selector.replace(/\s+/g, ' ').trim();
+          const isLeafRule =
+            parentAt !== 'keyframes' &&
+            parentAt !== '-webkit-keyframes' &&
+            parentAt !== '-moz-keyframes' &&
+            !normSel.includes(',') &&
+            stmt.body.every((child) => child.kind === 'Declaration' && !child.nestedBody);
+          if (isLeafRule) {
+            let prevMap = siblingRuleProps.get(normSel);
+            if (!prevMap) {
+              prevMap = new Map<string, Declaration>();
+              siblingRuleProps.set(normSel, prevMap);
+            }
+            for (const child of stmt.body) {
+              if (child.kind !== 'Declaration') continue;
+              const p = child.property.toLowerCase();
+              if (p.startsWith('--') || p.startsWith('$') || p.startsWith('@') || FALLBACK_OK_PROPS.has(p)) continue;
+              const earlier = prevMap.get(p);
+              const isProgressiveFallback = PROGRESSIVE_VAL_RE.test(child.value) && (!earlier || !PROGRESSIVE_VAL_RE.test(earlier.value));
+              if (earlier && !isProgressiveFallback && (!earlier.important || child.important)) {
+                emit(
+                  'duplicate-property',
+                  `Property '${earlier.property}' is unconditionally overridden by a later '${normSel}' rule in this block`,
+                  earlier.propertySpan.start,
+                  earlier.propertySpan.end,
+                  undefined,
+                  true,
+                );
+              }
+              prevMap.set(p, child);
+            }
+          }
+          checkBlock(stmt.body, parentAt, undefined, depth + 1, childInGlobal);
         }
         continue;
       }
@@ -353,10 +542,20 @@ export function checkDoc(
         if (stmt.name === 'apply' || stmt.name === 'include' || stmt.name === 'parent' || stmt.name === 'extend') {
           hasAtHelper = true;
         }
+        if (stmt.body !== undefined && stmt.body.length === 0 && EMPTY_WRAPPER_AT_RULES.has(stmt.name)) {
+          emit('empty-ruleset', `Empty @${stmt.name} block`, stmt.nameSpan.start, Math.max(stmt.nameSpan.end, stmt.preludeSpan.end), undefined, true);
+          continue;
+        }
+        if (ast.dialect === 'scss' && stmt.name === 'use') {
+          const ns = extractScssUseNamespace(stmt.prelude);
+          if (ns && !hasNamespaceRef(commentlessTailAfter(stmt.end), ns)) {
+            emit('unused-symbol', `SCSS @use namespace '${ns}' appears unused in this file`, stmt.nameSpan.start, Math.max(stmt.nameSpan.end, stmt.preludeSpan.end), undefined, true);
+          }
+        }
         if (options.isSymbolUsed) {
           if (stmt.name === 'keyframes' || stmt.name === '-webkit-keyframes' || stmt.name === '-moz-keyframes') {
             const kfName = stmt.prelude.replace(/^['"]|['"]$/g, '').trim();
-            if (kfName && !options.isSymbolUsed('keyframes', kfName)) {
+            if (kfName && !options.isSymbolUsed('keyframes', kfName) && !(options.isCodeWordUsed?.(kfName) ?? false)) {
               emit('unused-symbol', `@keyframes '${kfName}' appears unused in the workspace`, stmt.preludeSpan.start, stmt.preludeSpan.end, undefined, true);
             }
           } else if (stmt.name === 'mixin' || stmt.name === 'function' || (ast.dialect === 'starfall' && stmt.name === 'macro')) {
@@ -367,10 +566,55 @@ export function checkDoc(
               const start = idx >= 0 ? idx : stmt.preludeSpan.start;
               emit('unused-symbol', `@${stmt.name} '${m[1]}' appears unused in the workspace`, start, start + m[1].length, undefined, true);
             }
+          } else if (ast.dialect === 'starfall' && stmt.name === 'interface') {
+            const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(stmt.prelude);
+            if (m && !options.isSymbolUsed('sf-interface', m[1])) {
+              const idx = src.indexOf(m[1], stmt.preludeSpan.start);
+              const start = idx >= 0 ? idx : stmt.preludeSpan.start;
+              emit('unused-symbol', `Starfall @interface '${m[1]}' appears unused in the workspace`, start, start + m[1].length, undefined, true);
+            }
+          }
+        }
+        // Opt-in cross-stack StarfallCSS `@template`, `@variant`, and `@slot` unused checks
+        if (ast.dialect === 'starfall' && checkGlobalSelectors && options.isCodeWordUsed) {
+          if (stmt.name === 'template') {
+            const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(stmt.prelude);
+            if (m) {
+              const tplName = m[1];
+              const extendedByOther = index.allOfKind('sf-template').some((t) => t.name !== tplName && t.syntax?.split(',').some((p) => p.trim() === tplName));
+              const usedInStyles = options.isSymbolUsed?.('sf-template', tplName) ?? (options.isWordInOtherStylesheets?.(tplName) ?? false);
+              if (!extendedByOther && !usedInStyles && !options.isCodeWordUsed(tplName)) {
+                const idx = src.indexOf(tplName, stmt.preludeSpan.start);
+                const start = idx >= 0 ? idx : stmt.preludeSpan.start;
+                emit('unused-selector', `Starfall @template '${tplName}' appears unreferenced across workspace markup and scripts`, start, start + tplName.length, undefined, true);
+              }
+            }
+          } else if (stmt.name === 'slot' && parentAt !== 'interface') {
+            const m = /^(?:required\s+)?@?([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(stmt.prelude);
+            if (m) {
+              const slotName = m[1];
+              if (!options.isCodeWordUsed(`@${slotName}`) && !options.isCodeWordUsed(slotName)) {
+                const idx = src.indexOf(slotName, stmt.preludeSpan.start);
+                const start = idx >= 0 ? idx : stmt.preludeSpan.start;
+                emit('unused-selector', `Starfall @slot '${slotName}' appears unreferenced across workspace markup and scripts`, start, start + slotName.length, undefined, true);
+              }
+            }
+          } else if (stmt.name === 'variant') {
+            const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(stmt.prelude);
+            if (m && !stmt.prelude.includes('+')) {
+              const varName = m[1];
+              // Skip variants referenced by `@default <variant>` or elsewhere in `.sf.css`
+              const usedInStyles = options.isSymbolUsed?.('sf-variant', varName) ?? false;
+              if (!usedInStyles && !options.isCodeWordUsed(varName)) {
+                const idx = src.indexOf(varName, stmt.preludeSpan.start);
+                const start = idx >= 0 ? idx : stmt.preludeSpan.start;
+                emit('unused-selector', `Starfall @variant '${varName}' appears unreferenced across workspace markup and scripts`, start, start + varName.length, undefined, true);
+              }
+            }
           }
         }
         if (stmt.body) {
-          checkBlock(stmt.body, stmt.name, undefined, depth + 1);
+          checkBlock(stmt.body, stmt.name, undefined, depth + 1, inGlobal);
         }
         continue;
       }
@@ -448,9 +692,28 @@ export function checkDoc(
         emit('important-usage', 'Avoid !important where cascade layers or specificity can be used', stmt.importantSpan.start, stmt.importantSpan.end);
       }
 
-      // Unused custom property check (opt-in via `unused-custom-property`, off by default)
-      if (isCustom && options.isSymbolUsed && !options.isSymbolUsed('custom-property', rawProp)) {
-        emit('unused-custom-property', `Custom property '${rawProp}' appears unused in stylesheets`, stmt.propertySpan.start, stmt.propertySpan.end, undefined, true);
+      // Unused custom property check (opt-in via `unused-custom-property`, cross-checked against markup/JS/TS when available)
+      if (isCustom && options.isSymbolUsed && !options.isSymbolUsed('custom-property', rawProp) && !(options.isCodeWordUsed?.(rawProp) ?? false)) {
+        emit('unused-custom-property', `Custom property '${rawProp}' appears unused in the workspace`, stmt.propertySpan.start, stmt.propertySpan.end, undefined, true);
+      }
+
+      // Unused private SCSS variable (`$_*`) check
+      if (ast.dialect === 'scss' && rawProp.startsWith('$_') && options.isSymbolUsed && !options.isSymbolUsed('scss-var', rawProp)) {
+        emit('unused-symbol', `Private SCSS variable '${rawProp}' appears unused in the workspace`, stmt.propertySpan.start, stmt.propertySpan.end, undefined, true);
+      }
+
+      // Unused `container-name` / `container: <name> / <type>` check (when no matching `@container <name>` exists in workspace)
+      if ((prop === 'container-name' || prop === 'container') && options.isSymbolUsed && stmt.value && !stmt.value.includes('var(') && !stmt.value.includes('$')) {
+        const slashIdx = prop === 'container' ? stmt.value.indexOf('/') : -1;
+        const namesSlice = slashIdx >= 0 ? stmt.value.slice(0, slashIdx) : stmt.value;
+        for (const cName of namesSlice.trim().split(/\s+/)) {
+          if (!cName || CONTAINER_NAME_KEYWORDS.has(cName.toLowerCase()) || !/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cName)) continue;
+          if (!options.isSymbolUsed('container', cName)) {
+            const idx = stmt.value.indexOf(cName);
+            const start = stmt.valueSpan.start + Math.max(0, idx);
+            emit('unused-symbol', `Container name '${cName}' has no matching @container query in the workspace`, start, start + cName.length, undefined, true);
+          }
+        }
       }
 
       // Malformed hex color literals inside declaration values
@@ -520,6 +783,12 @@ export function checkDoc(
           }
         }
       }
+      if (posVal === 'absolute' || posVal === 'fixed') {
+        const fl = seenProps.get('float');
+        if (fl && fl.value.trim().toLowerCase() !== 'none') {
+          emit('ineffective-property', `'float' has no effect when 'position: ${posVal}' is set in the same rule`, fl.propertySpan.start, fl.propertySpan.end, undefined, true);
+        }
+      }
       const dispVal = seenProps.get('display')?.value.trim().toLowerCase();
       if (dispVal === 'inline') {
         for (const p of INLINE_DISPLAY_NOOP) {
@@ -537,9 +806,49 @@ export function checkDoc(
           }
         }
       }
+      if (dispVal === 'block' || dispVal === 'flex' || dispVal === 'grid') {
+        const va = seenProps.get('vertical-align');
+        if (va) {
+          emit('ineffective-property', `'vertical-align' has no effect on 'display: ${dispVal}' elements`, va.propertySpan.start, va.propertySpan.end, undefined, true);
+        }
+      }
+      if (dispVal === 'contents') {
+        for (const p of CONTENTS_DISPLAY_NOOP) {
+          const d = seenProps.get(p);
+          if (d) {
+            emit('ineffective-property', `'${d.property}' has no effect when 'display: contents' is set in the same rule`, d.propertySpan.start, d.propertySpan.end, undefined, true);
+          }
+        }
+      }
+      const overflowVal = seenProps.get('overflow')?.value.trim().toLowerCase();
+      const overflowFirst = overflowVal?.split(/\s+/)[0];
+      const overflowXVal = seenProps.get('overflow-x')?.value.trim().toLowerCase();
+      const overflowYVal = seenProps.get('overflow-y')?.value.trim().toLowerCase();
       const teDecl = seenProps.get('text-overflow');
-      if (teDecl && teDecl.value.trim().toLowerCase() === 'ellipsis' && !seenProps.has('overflow') && !seenProps.has('overflow-x')) {
-        emit('ineffective-property', `'text-overflow: ellipsis' requires 'overflow: hidden' (or 'clip'/'auto'/'scroll') to take effect`, teDecl.propertySpan.start, teDecl.propertySpan.end);
+      if (teDecl && teDecl.value.trim().toLowerCase() === 'ellipsis') {
+        const horizOverflowVisible = overflowXVal === 'visible' || (!overflowXVal && (!overflowFirst || overflowFirst === 'visible'));
+        if (horizOverflowVisible) {
+          emit('ineffective-property', `'text-overflow: ellipsis' requires 'overflow: hidden' (or 'clip'/'auto'/'scroll') to take effect`, teDecl.propertySpan.start, teDecl.propertySpan.end);
+        }
+      }
+      const resizeDecl = seenProps.get('resize');
+      if (resizeDecl && resizeDecl.value.trim().toLowerCase() !== 'none' && overflowVal === 'visible' && !overflowXVal && !overflowYVal) {
+        emit('ineffective-property', `'resize' has no effect when 'overflow: visible' is set in the same rule`, resizeDecl.propertySpan.start, resizeDecl.propertySpan.end, undefined, true);
+      }
+      const borderStyleVal = seenProps.get('border-style')?.value.trim().toLowerCase();
+      if (
+        (borderStyleVal === 'none' || borderStyleVal === 'hidden') &&
+        !seenProps.has('border-top-style') &&
+        !seenProps.has('border-right-style') &&
+        !seenProps.has('border-bottom-style') &&
+        !seenProps.has('border-left-style')
+      ) {
+        for (const bp of ['border-width', 'border-color']) {
+          const bd = seenProps.get(bp);
+          if (bd) {
+            emit('ineffective-property', `'${bd.property}' has no effect when 'border-style: ${borderStyleVal}' is set in the same rule`, bd.propertySpan.start, bd.propertySpan.end, undefined, true);
+          }
+        }
       }
     }
 

@@ -15,12 +15,22 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
     rootDir2 = mkdtempSync(join(tmpdir(), 'opencss-mcp-root2-'));
     writeFileSync(
       join(rootDir, 'tokens.css'),
-      `:root {\n  --brand: #3f34c2;\n  --ink: #eef2ff;\n  --surface: #0d1426;\n}\n@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }\n@keyframes dead-pulse { to { opacity: 0.5; } }\n`,
+      `:root {\n  --brand: #3f34c2;\n  --ink: #eef2ff;\n  --surface: #0d1426;\n  --js-only-var: #22c55e;\n  --truly-dead-var: #ef4444;\n}\n@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }\n@keyframes dead-pulse { to { opacity: 0.5; } }\n@keyframes commented-kf { to { opacity: 0.2; } }\n/* animation: commented-kf 1s; */\n`,
       'utf8',
     );
     writeFileSync(
       join(rootDir, 'components.css'),
-      `@import "./tokens.css";\n@import "./missing.css";\n.card {\n  color: var(--ink);\n  background-color: var(--surface);\n  animation: fade-in 200ms ease;\n  width: calc(100%-16px);\n}\n.static-noop {\n  position: static;\n  z-index: 5;\n}\n`,
+      `@import "./tokens.css";\n@import "./missing.css";\n.card {\n  color: var(--ink);\n  background-color: var(--surface);\n  animation: fade-in 200ms ease;\n  width: calc(100%-16px);\n}\n.orphan-banner {\n  color: red;\n}\n.static-noop {\n  position: static;\n  z-index: 5;\n}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(rootDir, 'Button.module.css'),
+      `.btn-primary { color: white; }\n.dead-mod-class { opacity: 0.4; }\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(rootDir, 'Button.tsx'),
+      `import styles from './Button.module.css';\nexport const Btn = () => <button className={styles.btnPrimary} style={{ color: 'var(--js-only-var)' }}>OK</button>;\n`,
       'utf8',
     );
     mkdirSync(join(rootDir, 'sub dir'));
@@ -84,13 +94,24 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
     const inlineMarkup = callMcpTool('opencss_lint', { code: `const x = sf('bg:primary text:white');`, dialect: 'markup' }, workspace);
     expect((inlineMarkup.result as { warningCount: number }).warningCount).toBe(1);
 
-    // Workspace dead code catches unused @keyframes dead-pulse, spaced-orphan, ineffective z-index, and broken import
+    // Workspace dead code catches unused @keyframes (even when commented-out!), CSS Module dead class, ineffective z-index, and broken import
     const deadRes = callMcpTool('opencss_dead_code', {}, workspace);
     const deadData = deadRes.result as { findings: { code: string; message: string }[] };
     expect(deadData.findings.some((f) => f.code === 'unused-symbol' && f.message.includes('dead-pulse'))).toBe(true);
+    expect(deadData.findings.some((f) => f.code === 'unused-symbol' && f.message.includes('commented-kf'))).toBe(true);
     expect(deadData.findings.some((f) => f.code === 'unused-symbol' && f.message.includes('spaced-orphan'))).toBe(true);
+    expect(deadData.findings.some((f) => f.code === 'unused-symbol' && f.message.includes('.dead-mod-class'))).toBe(true);
+    expect(deadData.findings.some((f) => f.message.includes('.btn-primary'))).toBe(false);
     expect(deadData.findings.some((f) => f.code === 'ineffective-property')).toBe(true);
     expect(deadData.findings.some((f) => f.code === 'broken-import')).toBe(true);
+
+    // Cross-stack dead selectors & custom properties check HTML + TSX
+    const deepDead = callMcpTool('opencss_dead_code', { includeSelectors: true, includeCustomProperties: true }, workspace);
+    const deepList = (deepDead.result as { findings: { code: string; message: string }[] }).findings;
+    expect(deepList.some((f) => f.code === 'unused-selector' && f.message.includes('.orphan-banner'))).toBe(true);
+    expect(deepList.some((f) => f.code === 'unused-selector' && f.message.includes('.card'))).toBe(false);
+    expect(deepList.some((f) => f.code === 'unused-custom-property' && f.message.includes('--truly-dead-var'))).toBe(true);
+    expect(deepList.some((f) => f.code === 'unused-custom-property' && f.message.includes('--js-only-var'))).toBe(false);
 
     // Symbol lookup enriches Starfall @template with variants, slots, and @vars
     const tplLookup = callMcpTool('opencss_lookup_symbol', { query: 'panel', kind: 'sf-template' }, workspace);
@@ -117,6 +138,10 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
 
     const slotRefs = callMcpTool('opencss_find_references', { symbol: '@header' }, workspace);
     expect((slotRefs.result as { references: { inMarkup?: boolean }[] }).references.some((r) => r.inMarkup === true)).toBe(true);
+
+    // CSS Module camelCase reference lookup finds `styles.btnPrimary` in Button.tsx
+    const modRefs = callMcpTool('opencss_find_references', { symbol: '.btn-primary' }, workspace);
+    expect((modRefs.result as { references: { file: string; inMarkup?: boolean }[] }).references.some((r) => r.file === 'Button.tsx' && r.inMarkup === true)).toBe(true);
 
     const oversized = callMcpTool('opencss_find_references', { symbol: 'a'.repeat(300) }, workspace);
     expect(oversized.isError).toBe(true);
@@ -169,7 +194,7 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
 
     // Resources & Prompts
     const summary = readMcpResource('opencss://workspace/summary', workspace);
-    expect(JSON.parse(summary!.text).stylesheetCount).toBe(4);
+    expect(JSON.parse(summary!.text).stylesheetCount).toBe(5);
     const schema = readMcpResource('opencss://workspace/starfall-schema', workspace);
     expect(JSON.parse(schema!.text).interfaces[0].name).toBe('focus-panel');
     expect(getMcpPrompt('audit-css-dead-code', {})?.messages[0].content.text).toContain('opencss_dead_code');

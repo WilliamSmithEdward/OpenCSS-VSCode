@@ -10,7 +10,7 @@ import { Index } from './core/index';
 import { dialectForPath } from './core/lexer';
 import { openDoc, Service, type Doc } from './core/service';
 import type { FileInfo } from './core/symbols';
-import { countWordOccurrencesAtLeast, mayMention, wordFilter } from './core/words';
+import { countWordOccurrencesAtLeast, maskSpans, WordIndex } from './core/words';
 
 const BATCH = 64;
 const WATCHER_BATCH = 16;
@@ -19,11 +19,27 @@ const MAX_DISK_CACHE_ENTRIES = 64;
 const MAX_DISK_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_SINGLE_CACHED_DOC_BYTES = 1_000_000;
 const MAX_OPEN_PARSE_BYTES = 4_000_000;
+const MAX_OPEN_CODE_INDEX_BYTES = 1_000_000;
 const MAX_EXCLUDE_CACHE_ENTRIES = 16;
+const MAX_CODE_FILES = 4000;
 const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss,sf}';
+const CODE_GLOB = '**/*.{html,htm,jsx,tsx,vue,svelte,astro,twig,php,js,mjs,cjs,ts,mts,cts}';
 const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss', 'starfall']);
+const CODE_LANGS = new Set([
+  'html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro',
+  'twig', 'php', 'blade', 'javascript', 'typescript',
+]);
 const REAL_DOCUMENT_SCHEMES = new Set(['file', 'untitled', 'vscode-remote']);
 const utf8Decoder = new TextDecoder('utf-8');
+
+export function isCodeLanguage(langId: string): boolean {
+  return CODE_LANGS.has(langId);
+}
+
+function isSkippedCodePath(fsPath: string): boolean {
+  const lower = fsPath.toLowerCase();
+  return lower.endsWith('.d.ts') || lower.endsWith('.min.js') || lower.endsWith('.min.mjs');
+}
 
 export type Text = Pick<Doc, 'src'>;
 const lineStarts = new WeakMap<Text, number[]>();
@@ -81,18 +97,24 @@ export class Workspace implements vscode.Disposable {
   readonly index = new Index();
   readonly service = new Service(this.index);
   ready: Promise<void> = Promise.resolve();
+  codeReady: Promise<void> = Promise.resolve();
   indexing = false;
   indexed = false;
+  codeIndexed = false;
 
   private readonly openDocs = new Map<string, { version: number; doc: Doc }>();
   private readonly stale = new Set<vscode.TextDocument>();
-  private readonly words = new Map<string, Uint32Array>();
+  private readonly staleCode = new Set<vscode.TextDocument>();
+  private readonly styleWordIndex = new WordIndex();
+  private readonly codeWordIndex = new WordIndex();
   private readonly diskDocs = new Map<string, { fsPath: string; info: FileInfo }>();
   private readonly diskDocCache = new Map<string, { doc: Doc; bytes: number }>();
   private diskDocCacheBytes = 0;
   private readonly excludeCache = new Map<string, RegExp[]>();
   private readonly pendingDisk = new Map<string, vscode.Uri>();
+  private readonly pendingCodeDisk = new Map<string, vscode.Uri>();
   private diskFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private codeFlushTimer: ReturnType<typeof setTimeout> | undefined;
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
   private scanGen = 0;
   private disposed = false;
@@ -102,15 +124,21 @@ export class Workspace implements vscode.Disposable {
 
   constructor(private readonly log: vscode.LogOutputChannel) {
     const watcher = vscode.workspace.createFileSystemWatcher(STYLE_GLOB);
+    const codeWatcher = vscode.workspace.createFileSystemWatcher(CODE_GLOB);
     const fromDisk = (uri: vscode.Uri): void => {
       if (this.disposed) return;
       if (!this.openDocs.has(uri.toString()) && !this.excluded(uri)) {
         this.queueDiskIndex(uri);
       }
     };
+    const fromCodeDisk = (uri: vscode.Uri): void => {
+      if (this.disposed || isSkippedCodePath(uri.fsPath) || this.excluded(uri)) return;
+      this.queueCodeDiskIndex(uri);
+    };
 
     this.disposables.push(
       watcher,
+      codeWatcher,
       watcher.onDidChange(fromDisk),
       watcher.onDidCreate(fromDisk),
       watcher.onDidDelete((uri) => {
@@ -122,30 +150,56 @@ export class Workspace implements vscode.Disposable {
           this.scheduleChange();
         }
       }),
-      vscode.workspace.onDidOpenTextDocument((d) => {
+      codeWatcher.onDidChange(fromCodeDisk),
+      codeWatcher.onDidCreate(fromCodeDisk),
+      codeWatcher.onDidDelete((uri) => {
         if (this.disposed) return;
-        if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
+        const key = uri.toString();
+        this.pendingCodeDisk.delete(key);
+        if (this.codeWordIndex.delete(key)) {
+          this.scheduleChange(300);
+        }
+      }),
+      vscode.workspace.onDidOpenTextDocument((d) => {
+        if (this.disposed || !isRealDocumentUri(d.uri)) return;
+        if (isStyleLanguage(d.languageId)) {
           this.updateOpen(d);
           this.scheduleChange();
+        } else if (isCodeLanguage(d.languageId) && !isSkippedCodePath(d.uri.fsPath)) {
+          const text = d.getText();
+          if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
+            this.codeWordIndex.set(d.uri.toString(), text);
+          }
         }
       }),
       vscode.workspace.onDidChangeTextDocument((e) => {
-        if (this.disposed) return;
-        if (e.contentChanges.length > 0 && isStyleLanguage(e.document.languageId) && isRealDocumentUri(e.document.uri)) {
+        if (this.disposed || e.contentChanges.length === 0 || !isRealDocumentUri(e.document.uri)) return;
+        if (isStyleLanguage(e.document.languageId)) {
           this.stale.add(e.document);
           this.scheduleChange(250);
+        } else if (isCodeLanguage(e.document.languageId) && !isSkippedCodePath(e.document.uri.fsPath)) {
+          // Defer open code-file hashing to the debounced flush so typing has 0ms synchronous overhead
+          this.staleCode.add(e.document);
+          this.scheduleChange(400);
         }
       }),
       vscode.workspace.onDidCloseTextDocument((d) => {
         if (this.disposed) return;
         const key = d.uri.toString();
         this.stale.delete(d);
+        this.staleCode.delete(d);
         if (this.openDocs.delete(key)) {
           if (d.uri.scheme === 'file' && !this.excluded(d.uri)) {
             this.queueDiskIndex(d.uri);
           } else {
             this.forget(key);
             this.scheduleChange();
+          }
+        } else if (isCodeLanguage(d.languageId)) {
+          if (d.uri.scheme === 'file' && !isSkippedCodePath(d.uri.fsPath) && !this.excluded(d.uri)) {
+            this.queueCodeDiskIndex(d.uri);
+          } else if (this.codeWordIndex.delete(key)) {
+            this.scheduleChange(300);
           }
         }
       }),
@@ -197,6 +251,29 @@ export class Workspace implements vscode.Disposable {
       );
     }
     if (!this.disposed) this.scheduleChange();
+  }
+
+  private queueCodeDiskIndex(uri: vscode.Uri): void {
+    if (this.disposed) return;
+    this.pendingCodeDisk.set(uri.toString(), uri);
+    if (this.codeFlushTimer) clearTimeout(this.codeFlushTimer);
+    this.codeFlushTimer = setTimeout(() => {
+      this.codeFlushTimer = undefined;
+      void this.drainPendingCodeDisk();
+    }, 200);
+  }
+
+  private async drainPendingCodeDisk(): Promise<void> {
+    if (this.disposed || this.pendingCodeDisk.size === 0) return;
+    const uris = [...this.pendingCodeDisk.values()];
+    this.pendingCodeDisk.clear();
+    for (let i = 0; i < uris.length; i += WATCHER_BATCH) {
+      if (this.disposed) return;
+      await Promise.all(
+        uris.slice(i, i + WATCHER_BATCH).map((uri) => this.indexCodeFile(uri)),
+      );
+    }
+    if (!this.disposed) this.scheduleChange(300);
   }
 
   get fileCount(): number {
@@ -282,7 +359,7 @@ export class Workspace implements vscode.Disposable {
 
   private forget(key: string): void {
     this.index.remove(key);
-    this.words.delete(key);
+    this.styleWordIndex.delete(key);
     this.diskDocs.delete(key);
     this.cacheDelete(key);
   }
@@ -313,28 +390,42 @@ export class Workspace implements vscode.Disposable {
     if (real && !document.isClosed && !this.disposed) {
       this.openDocs.set(key, { version: document.version, doc });
       if (src.length <= openLimit) {
+        const clean = maskSpans(src, doc.comments);
         this.index.set(doc.info);
-        this.words.set(key, wordFilter(src));
+        this.styleWordIndex.set(key, clean);
         if (document.uri.scheme === 'file') {
           this.diskDocs.set(key, { fsPath: document.uri.fsPath, info: doc.info });
         }
       } else {
         // Purge prior symbols if an open file grows past the parse limit
         this.index.remove(key);
-        this.words.delete(key);
+        this.styleWordIndex.delete(key);
         this.diskDocs.delete(key);
       }
     }
     return doc;
   }
 
-  /** Reparses all edited open stylesheets synchronously so no provider sees stale state. */
+  /** Reparses all edited open stylesheets and refreshes edited code word hashes synchronously. */
   flush(): void {
-    if (this.stale.size === 0) return;
-    for (const d of this.stale) {
-      if (!d.isClosed) this.updateOpen(d);
+    if (this.stale.size > 0) {
+      for (const d of this.stale) {
+        if (!d.isClosed) this.updateOpen(d);
+      }
+      this.stale.clear();
     }
-    this.stale.clear();
+    if (this.staleCode.size > 0) {
+      for (const d of this.staleCode) {
+        if (d.isClosed) continue;
+        const text = d.getText();
+        if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
+          this.codeWordIndex.set(d.uri.toString(), text);
+        } else {
+          this.codeWordIndex.delete(d.uri.toString());
+        }
+      }
+      this.staleCode.clear();
+    }
   }
 
   doc(document: vscode.TextDocument): Doc {
@@ -347,10 +438,12 @@ export class Workspace implements vscode.Disposable {
     const gen = ++this.scanGen;
     this.indexing = true;
     this.indexed = false;
+    this.codeIndexed = false;
     const run = (async () => {
       try {
         this.index.clear();
-        this.words.clear();
+        this.styleWordIndex.clear();
+        this.codeWordIndex.clear();
         this.diskDocs.clear();
         this.diskDocCache.clear();
         this.diskDocCacheBytes = 0;
@@ -358,8 +451,14 @@ export class Workspace implements vscode.Disposable {
         // Index open documents first
         for (const d of vscode.workspace.textDocuments) {
           if (this.disposed || gen !== this.scanGen) return;
-          if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
+          if (!isRealDocumentUri(d.uri)) continue;
+          if (isStyleLanguage(d.languageId)) {
             this.updateOpen(d);
+          } else if (isCodeLanguage(d.languageId) && !isSkippedCodePath(d.uri.fsPath)) {
+            const text = d.getText();
+            if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
+              this.codeWordIndex.set(d.uri.toString(), text);
+            }
           }
         }
 
@@ -386,7 +485,61 @@ export class Workspace implements vscode.Disposable {
       }
     })();
     this.ready = run;
+    // Index markup/JS/TS WordIndex right after stylesheets without blocking `ready`
+    this.codeReady = run.then(() => this.scanCodeFiles(gen));
     await run;
+  }
+
+  private async scanCodeFiles(gen: number): Promise<void> {
+    if (this.disposed || gen !== this.scanGen) return;
+    if ((vscode.workspace.workspaceFolders?.length ?? 0) === 0) {
+      this.codeIndexed = true;
+      return;
+    }
+    try {
+      const uris = await vscode.workspace.findFiles(CODE_GLOB, this.excludeGlob(), MAX_CODE_FILES);
+      for (let i = 0; i < uris.length; i += BATCH) {
+        if (this.disposed || gen !== this.scanGen) return;
+        await Promise.all(
+          uris.slice(i, i + BATCH).map((uri) => {
+            if (this.disposed || gen !== this.scanGen || isSkippedCodePath(uri.fsPath)) return Promise.resolve();
+            if (this.codeWordIndex.hasFile(uri.toString())) return Promise.resolve();
+            return this.indexCodeFile(uri);
+          }),
+        );
+      }
+      if (this.disposed || gen !== this.scanGen) return;
+      this.codeIndexed = true;
+      this.log.info(`Indexed ${this.codeWordIndex.size} markup/script files for cross-stack dead-CSS checks`);
+      this.changed.fire();
+    } catch {
+      // Non-fatal background code scan error
+    }
+  }
+
+  private async indexCodeFile(uri: vscode.Uri): Promise<void> {
+    if (this.disposed || uri.scheme !== 'file' || isSkippedCodePath(uri.fsPath)) return;
+    const key = uri.toString();
+    const maxSize = this.maxFileSize(uri);
+    try {
+      const fh = await open(uri.fsPath, 'r');
+      try {
+        const st = await fh.stat();
+        if (st.size > maxSize) {
+          this.codeWordIndex.delete(key);
+          return;
+        }
+        const buf = await fh.readFile();
+        if (this.disposed) return;
+        this.codeWordIndex.set(key, utf8Decoder.decode(buf));
+      } finally {
+        await fh.close();
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        this.codeWordIndex.delete(key);
+      }
+    }
   }
 
   private async indexFile(uri: vscode.Uri): Promise<void> {
@@ -405,8 +558,9 @@ export class Workspace implements vscode.Disposable {
         if (this.disposed) return;
         const src = utf8Decoder.decode(buf);
         const doc = openDoc(key, src, dialectForPath(uri.fsPath));
+        const clean = maskSpans(src, doc.comments);
         this.index.set(doc.info);
-        this.words.set(key, wordFilter(src));
+        this.styleWordIndex.set(key, clean);
         this.diskDocs.set(key, { fsPath: uri.fsPath, info: doc.info });
         this.cacheDelete(key);
       } finally {
@@ -437,35 +591,46 @@ export class Workspace implements vscode.Disposable {
   }
 
   /**
-   * Conservative O(1)-per-file workspace usage check backed by 256-bit Bloom filters.
-   * Returns `true` if any other indexed stylesheet *might* mention `name`, or if `defSrc`
+   * Exact O(1) workspace usage check backed by 53-bit inverted word-hash index.
+   * Returns `true` if any other indexed stylesheet mentions `name`, or if comment-stripped `defSrc`
    * mentions `name` more than once (declaration + at least one usage).
    */
-  isSymbolUsed(name: string, defUri: string, defSrc: string): boolean {
-    const word = name.startsWith('%') ? name.slice(1) : name;
-    if (!word) return true;
-    for (const [uri, filter] of this.words) {
-      if (uri === defUri) continue;
-      if (mayMention(filter, word)) return true;
-    }
-    // Check if defining file mentions `name` at least twice (definition + usage)
-    return countWordOccurrencesAtLeast(defSrc, name, 2);
+  isSymbolUsed(
+    name: string,
+    defUri: string,
+    defSrc: string,
+    defComments?: readonly { start: number; end: number }[],
+  ): boolean {
+    if (!name) return true;
+    if (this.styleWordIndex.hasInOtherFile(name, defUri)) return true;
+    const cleanSrc = defComments && defComments.length > 0 ? maskSpans(defSrc, defComments) : defSrc;
+    return countWordOccurrencesAtLeast(cleanSrc, name, 2);
   }
 
-  /** Returns all candidate docs whose Bloom filter may contain `word`. */
+  /** True if any other indexed stylesheet (excluding `defUri`) mentions `word` (exact O(1)). */
+  isWordInOtherStylesheets(word: string, defUri: string): boolean {
+    if (!word) return true;
+    return this.styleWordIndex.hasInOtherFile(word, defUri);
+  }
+
+  /** True if any indexed HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS file mentions `word` (exact O(1)). */
+  isCodeWordUsed(word: string): boolean {
+    if (!word) return true;
+    return this.codeWordIndex.has(word);
+  }
+
+  /** Returns all candidate docs whose exact 53-bit WordIndex contains `word`. */
   async candidateDocs(word: string, isCancelled?: () => boolean): Promise<Doc[]> {
     this.flush();
     const out: Doc[] = [];
     for (const [key, entry] of this.openDocs) {
       if (isCancelled?.()) return out;
-      const filter = this.words.get(key);
-      if (!filter || mayMention(filter, word)) out.push(entry.doc);
+      if (!this.styleWordIndex.hasFile(key) || this.styleWordIndex.fileHas(key, word)) out.push(entry.doc);
     }
     const toRead: { key: string; entry: { fsPath: string; info: FileInfo } }[] = [];
     for (const [key, entry] of this.diskDocs) {
       if (this.openDocs.has(key)) continue;
-      const filter = this.words.get(key);
-      if (filter && !mayMention(filter, word)) continue;
+      if (this.styleWordIndex.hasFile(key) && !this.styleWordIndex.fileHas(key, word)) continue;
       const cached = this.cacheGet(key);
       if (cached) {
         out.push(cached);
@@ -510,12 +675,16 @@ export class Workspace implements vscode.Disposable {
     this.disposed = true;
     this.scanGen++;
     if (this.diskFlushTimer) { clearTimeout(this.diskFlushTimer); this.diskFlushTimer = undefined; }
+    if (this.codeFlushTimer) { clearTimeout(this.codeFlushTimer); this.codeFlushTimer = undefined; }
     if (this.changeTimer) { clearTimeout(this.changeTimer); this.changeTimer = undefined; }
     this.pendingDisk.clear();
+    this.pendingCodeDisk.clear();
     for (const d of this.disposables) d.dispose();
     this.openDocs.clear();
     this.stale.clear();
-    this.words.clear();
+    this.staleCode.clear();
+    this.styleWordIndex.clear();
+    this.codeWordIndex.clear();
     this.diskDocs.clear();
     this.diskDocCache.clear();
     this.diskDocCacheBytes = 0;

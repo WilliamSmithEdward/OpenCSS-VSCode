@@ -54,14 +54,16 @@ dependencies, no account, no telemetry, and no paid tier.
 - **Conservative Diagnostics, Dead-Code Auditing & Refactorings**: Syntax checks,
   `@property` and `calc()` structural validation, Baseline target gating
   (`widely-available`, `newly-available`, `latest`), conservative semantic and
-  dead-code checks (`unknown-property`, `unknown-at-rule`, `unknown-pseudo`,
-  `unknown-custom-property`, `invalid-hex-color`, `duplicate-property`,
-  `empty-ruleset`, `ineffective-property`, `unused-symbol`, `broken-import`,
-  `zero-unit`, `shorthand-override`, `deprecated-property`, `unknown-keyframe`,
-  `low-contrast`, `important-usage` with `/* opencss-ignore-next-line */` and
-  per-rule severity overrides), Concentric and alphabetical property sorting,
-  color format conversion, extract to `--custom-property`, shorthand combining,
-  and `@import` / `@use` organizing.
+  cross-stack dead-code checks (`unknown-property`, `unknown-at-rule`,
+  `unknown-pseudo`, `unknown-custom-property`, `invalid-hex-color`,
+  `duplicate-property`, `empty-ruleset`, `ineffective-property`,
+  `unused-symbol` including CSS Module classes, opt-in `unused-selector` and
+  `unused-custom-property`, `broken-import`, `zero-unit`, `shorthand-override`,
+  `deprecated-property`, `unknown-keyframe`, `low-contrast`, `important-usage`
+  with `/* opencss-ignore-next-line */` and per-rule severity overrides),
+  **Audit Dead CSS Across Workspace** command, Concentric and alphabetical
+  property sorting, color format conversion, extract to `--custom-property`,
+  shorthand combining, and `@import` / `@use` organizing.
 - **Token-Verified Formatting & External Tools**: Built-in CSS/SCSS/Less
   formatter that verifies exact token-stream equivalence before emitting edits,
   plus optional Stylelint, Prettier, and Biome integration (trusted workspaces
@@ -99,7 +101,7 @@ OpenCSS bundles a zero-dependency **Model Context Protocol (MCP)** server (`2025
 
 - **8 Read-Only MCP Tools (`readOnlyHint: true`, structured output):**
   - `opencss_lint`: Lint CSS, SCSS, Less, PostCSS, `.sf.css`, or HTML/JSX/Twig/PHP StarfallCSS markup.
-  - `opencss_dead_code`: Workspace-wide audit for unused `@keyframes`, `@mixin`, `@function`, `%placeholder`, `@macro`, empty rulesets, ineffective no-op properties, and broken relative imports.
+  - `opencss_dead_code`: Workspace-wide audit for unused `@keyframes`, SCSS `@mixin`/`@function`/`%placeholder`/`$_var`/`@use`, `container-name`, Starfall `@macro`/`@interface`, dead CSS Module classes, empty rulesets & wrapper at-rules, ineffective no-op properties, dead sibling overrides, broken imports, and optional cross-stack `includeSelectors` / `includeCustomProperties`.
   - `opencss_lookup_symbol`: Search design tokens (`--*` with resolved `var()` chains), classes, IDs, and StarfallCSS `@template`/`@interface`/`@macro`/`@slot`/`@variant` schemas.
   - `opencss_check_contrast`: Exact WCAG 2.1 contrast ratio, AA/AAA ratings, and CSS Color 4 conversions (supports `--token` and `$color.*` lookup).
   - `opencss_explain_specificity`: Selectors Level 4 `(a, b, c)` calculation and cascade ranking.

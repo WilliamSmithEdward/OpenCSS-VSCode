@@ -228,8 +228,8 @@ export function fixAllEdits(doc: Doc, problems: readonly Problem[]): TextEdit[] 
       edits.push({ span: { start: p.start, end: p.end }, newText: p.suggestion });
     } else if (p.code === 'empty-ruleset') {
       const nodes = pathAt(doc.ast, p.start);
-      const rule = [...nodes].reverse().find((n): n is Rule => n.kind === 'Rule');
-      if (rule) edits.push({ span: removalSpan(doc.src, rule.start, rule.end), newText: '' });
+      const target = [...nodes].reverse().find((n): n is Rule | AtRule => n.kind === 'Rule' || n.kind === 'AtRule');
+      if (target) edits.push({ span: removalSpan(doc.src, target.start, target.end), newText: '' });
     } else if (p.code === 'deprecated-property') {
       const prop = doc.src.slice(p.start, p.end).toLowerCase();
       if (Object.hasOwn(DEPRECATED_REPLACEMENTS, prop)) {
@@ -338,10 +338,16 @@ export function codeActions(
       }
     } else if (p.code === 'unused-symbol') {
       const nodes = pathAt(doc.ast, p.start);
-      const innermost = [...nodes].reverse().find((n): n is Rule | AtRule => n.kind === 'Rule' || n.kind === 'AtRule');
-      if (innermost?.kind === 'Rule') {
+      const innermost = [...nodes].reverse().find((n): n is Declaration | Rule | AtRule => n.kind === 'Declaration' || n.kind === 'Rule' || n.kind === 'AtRule');
+      if (innermost?.kind === 'Declaration') {
+        actions.push({
+          title: `Remove unused '${innermost.property}'`,
+          kind: 'quickfix',
+          edits: [{ span: removalSpan(doc.src, innermost.start, innermost.end), newText: '' }],
+        });
+      } else if (innermost?.kind === 'Rule') {
         const trimmedSel = innermost.selector.trim();
-        if (trimmedSel.startsWith('%') && !trimmedSel.includes(',')) {
+        if ((trimmedSel.startsWith('%') || trimmedSel.includes('.')) && !trimmedSel.includes(',')) {
           actions.push({
             title: `Remove unused '${trimmedSel}'`,
             kind: 'quickfix',
@@ -355,8 +361,29 @@ export function codeActions(
           innermost.name === '-moz-keyframes' ||
           innermost.name === 'mixin' ||
           innermost.name === 'function' ||
-          innermost.name === 'macro')
+          innermost.name === 'macro' ||
+          innermost.name === 'interface' ||
+          innermost.name === 'use')
       ) {
+        actions.push({
+          title: `Remove unused @${innermost.name}`,
+          kind: 'quickfix',
+          edits: [{ span: removalSpan(doc.src, innermost.start, innermost.end), newText: '' }],
+        });
+      }
+    } else if (p.code === 'unused-selector') {
+      const nodes = pathAt(doc.ast, p.start);
+      const innermost = [...nodes].reverse().find((n): n is Rule | AtRule => n.kind === 'Rule' || n.kind === 'AtRule');
+      if (innermost?.kind === 'Rule') {
+        const trimmedSel = innermost.selector.trim();
+        if (!trimmedSel.includes(',')) {
+          actions.push({
+            title: `Remove unused ruleset '${trimmedSel}'`,
+            kind: 'quickfix',
+            edits: [{ span: removalSpan(doc.src, innermost.start, innermost.end), newText: '' }],
+          });
+        }
+      } else if (innermost?.kind === 'AtRule' && (innermost.name === 'template' || innermost.name === 'variant' || innermost.name === 'slot')) {
         actions.push({
           title: `Remove unused @${innermost.name}`,
           kind: 'quickfix',
@@ -365,12 +392,12 @@ export function codeActions(
       }
     } else if (p.code === 'empty-ruleset') {
       const nodes = pathAt(doc.ast, p.start);
-      const rule = [...nodes].reverse().find((n): n is Rule => n.kind === 'Rule');
-      if (rule) {
+      const target = [...nodes].reverse().find((n): n is Rule | AtRule => n.kind === 'Rule' || n.kind === 'AtRule');
+      if (target) {
         actions.push({
-          title: `Remove empty ruleset '${rule.selector}'`,
+          title: target.kind === 'AtRule' ? `Remove empty @${target.name}` : `Remove empty ruleset '${target.selector}'`,
           kind: 'quickfix',
-          edits: [{ span: removalSpan(doc.src, rule.start, rule.end), newText: '' }],
+          edits: [{ span: removalSpan(doc.src, target.start, target.end), newText: '' }],
         });
       }
     } else if (p.code === 'deprecated-property') {

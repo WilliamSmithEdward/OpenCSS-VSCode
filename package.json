@@ -2,7 +2,7 @@
   "name": "opencss",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -214,6 +214,12 @@
         "command": "opencss.organizeImports",
         "title": "%commands.organizeImports.title%",
         "category": "OpenCSS"
+      },
+      {
+        "command": "opencss.auditDeadCss",
+        "title": "%commands.auditDeadCss.title%",
+        "category": "OpenCSS",
+        "icon": "$(trash)"
       },
       {
         "command": "opencss.analyseWorkspace",

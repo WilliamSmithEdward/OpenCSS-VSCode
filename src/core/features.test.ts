@@ -15,7 +15,7 @@ import { openDoc } from './service';
 import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
 import { parseStylelintJson } from './tools';
 import { versionErrors } from './versions';
-import { mayMention, wordFilter } from './words';
+import { countWordOccurrencesAtLeast, mayMention, wordFilter, WordIndex } from './words';
 
 describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencies', () => {
   it('parses and converts colors across Hex, RGB, HSL, OKLCH and computes WCAG contrast', () => {
@@ -407,5 +407,120 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const afterSingle =
       singleLineDoc.src.slice(0, rmSingle!.edits[0].span.start) + rmSingle!.edits[0].newText + singleLineDoc.src.slice(rmSingle!.edits[0].span.end);
     expect(afterSingle).toBe('.box { position: static; }');
+  });
+
+  it('detects empty wrapper at-rules, unused SCSS @use/$_var, container-name/shorthand, dead sibling overrides, expanded no-ops, CSS Modules, and opt-in global selectors', () => {
+    // 1. Empty wrapper at-rules (not @layer ordering) + expanded ineffective-property + sibling rule dead overrides
+    const cssDoc = openDoc(
+      'file:///dead-suite.css',
+      `@layer base, components;\n@media (min-width: 768px) {}\n@supports (display: grid) {}\n.card { padding: 8px; color: red; }\n.card { padding: 16px; }\n.imp { padding: 8px !important; }\n.imp { padding: 16px; }\n.prog { padding-bottom: 16px; }\n.prog { padding-bottom: env(safe-area-inset-bottom); }\n.va-bad { display: block; vertical-align: middle; }\n.va-ok { display: inline-flex; vertical-align: middle; }\n.fl-bad { position: absolute; float: left; }\n.fl-ok { display: flex; float: left; }\n.cnt { display: contents; margin: 12px; background: red; }\n.ell-vis { overflow: visible; text-overflow: ellipsis; resize: both; }\n.ell-2v-bad { overflow: visible hidden; text-overflow: ellipsis; }\n.ell-2v-ok { overflow: hidden visible; text-overflow: ellipsis; }\n.brd-none { border-style: none; border-width: 2px; border-color: red; }\n.ct-orphan { container-name: dead-box; }\n.ct-sh { container: dead-sh / inline-size; }\n.ct-live { container-name: live-box; }\n@container live-box (min-width: 400px) { .a { color: blue; } }\n`,
+    );
+    const probs = checkDoc(cssDoc.ast, cssDoc.src, cssDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isSymbolUsed: (_kind, name) => name === 'live-box',
+    });
+
+    const emptyAts = probs.filter((p) => p.code === 'empty-ruleset');
+    expect(emptyAts).toHaveLength(2);
+    const rmMedia = codeActions(cssDoc, { start: emptyAts[0].start, end: emptyAts[0].end }, probs).find((a) => a.title === 'Remove empty @media');
+    expect(rmMedia).toBeDefined();
+
+    // Dead sibling override flags `.card`'s earlier `padding: 8px` (NOT `.imp` where `!important` wins, and NOT `.prog` progressive `env()` fallback!)
+    const sibDups = probs.filter((p) => p.code === 'duplicate-property' && p.unnecessary);
+    expect(sibDups).toHaveLength(1);
+    expect(sibDups[0].message).toContain('.card');
+
+    // Expanded ineffective-property no-ops (vertical-align, float, contents, overflow:visible + ellipsis + resize, border-style:none)
+    const ineffMsgs = probs.filter((p) => p.code === 'ineffective-property').map((p) => p.message);
+    expect(ineffMsgs.some((m) => m.includes('vertical-align'))).toBe(true);
+    expect(ineffMsgs.some((m) => m.includes('float') && m.includes('absolute'))).toBe(true);
+    expect(ineffMsgs.filter((m) => m.includes('display: contents'))).toHaveLength(2);
+    expect(ineffMsgs.filter((m) => m.includes('text-overflow: ellipsis'))).toHaveLength(2);
+    expect(ineffMsgs.some((m) => m.includes('resize'))).toBe(true);
+    expect(ineffMsgs.filter((m) => m.includes('border-style: none'))).toHaveLength(2);
+    // Zero false positives on `.va-ok` and `.fl-ok`
+    expect(ineffMsgs.filter((m) => m.includes('vertical-align'))).toHaveLength(1);
+    expect(ineffMsgs.filter((m) => m.includes('float'))).toHaveLength(1);
+
+    // Unused `container-name: dead-box` AND `container: dead-sh / inline-size` (not `live-box`)
+    const unusedContainers = probs.filter((p) => p.code === 'unused-symbol');
+    expect(unusedContainers).toHaveLength(2);
+    expect(unusedContainers.some((u) => u.message.includes('dead-box'))).toBe(true);
+    expect(unusedContainers.some((u) => u.message.includes('dead-sh'))).toBe(true);
+
+    // 2. Unused SCSS `@use` (`sass:*` built-ins & explicit `as` aliases ONLY, never side-effect `@use './reset.scss';`!) + private `$_*` vars
+    const scssDoc = openDoc(
+      'file:///mod.scss',
+      `@use 'sass:math';\n@use './colors.scss' as cols;\n@use './reset.scss';\n@use 'sass:color';\n@use './global-utils' as *;\n@use './theme' with ($x: 1);\n$_dead-priv: 12px;\n$_live-priv: 8px;\n/* math.div(1, 2) commented out */\n.btn {\n  padding: $_live-priv;\n  background: color.mix(red, blue, 50%);\n}\n`,
+      'scss',
+    );
+    const scssProbs = checkDoc(scssDoc.ast, scssDoc.src, scssDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isSymbolUsed: (_kind, name) => name === '$_live-priv',
+    });
+    const scssUnused = scssProbs.filter((p) => p.code === 'unused-symbol').map((p) => p.message);
+    expect(scssUnused.some((m) => m.includes("'math'"))).toBe(true);
+    expect(scssUnused.some((m) => m.includes("'cols'"))).toBe(true);
+    expect(scssUnused.some((m) => m.includes("'reset'"))).toBe(false);
+    expect(scssUnused.some((m) => m.includes("'color'"))).toBe(false);
+    expect(scssUnused.some((m) => m.includes('$_dead-priv'))).toBe(true);
+    expect(scssUnused.some((m) => m.includes('$_live-priv'))).toBe(false);
+
+    // 3. CSS Module dead classes (camelCase, element/chained selectors, and all 3 `:global` forms skipped)
+    const modDoc = openDoc(
+      'file:///Button.module.css',
+      `.btn-primary { color: white; }\nbutton.dead-btn { color: gray; }\n.btn-primary.dead-chained { opacity: 0.5; }\n:global(.external-fn) { display: block; }\n:global .external-switch { display: block; }\n:global { .external-block { display: block; } }\n`,
+    );
+    const modProbs = checkDoc(modDoc.ast, modDoc.src, modDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isCssModule: true,
+      isCodeWordUsed: (w) => w === 'btnPrimary',
+      isWordInOtherStylesheets: () => false,
+    });
+    const deadMod = modProbs.filter((p) => p.code === 'unused-symbol');
+    expect(deadMod).toHaveLength(2);
+    expect(deadMod.some((d) => d.message.includes('.dead-btn'))).toBe(true);
+    expect(deadMod.some((d) => d.message.includes('.dead-chained'))).toBe(true);
+    const rmMod = codeActions(modDoc, { start: deadMod[0].start, end: deadMod[0].end }, modProbs).find((a) => a.title.includes('.dead-btn'));
+    expect(rmMod).toBeDefined();
+
+    // 4. Opt-in global `unused-selector` (Starfall `@template`/`@variant`/`@slot`/`@interface`, respecting `@default` & `@use`)
+    const sfDoc = openDoc(
+      'file:///ui.sf.css',
+      `@interface dead-iface { @slot body; }\n@template base-tpl { color: red; }\n@template live-card {\n  @use base-tpl;\n  @default auto-on;\n  @variant auto-on { font-weight: 600; }\n  @variant compact { padding: 4px; }\n  @variant dead-var { opacity: 0.5; }\n}\n@template dead-card { padding: 8px; }\n`,
+    );
+    const sfIdx = new Index();
+    sfIdx.set(sfDoc.info);
+    const sfProbs = checkDoc(sfDoc.ast, sfDoc.src, sfDoc.comments, sfIdx, {
+      workspaceIndexed: true,
+      severityOverrides: { 'unused-selector': 'hint' },
+      isSymbolUsed: (_kind, name) => countWordOccurrencesAtLeast(sfDoc.src, name, 2),
+      isCodeWordUsed: (w) => w === 'live-card' || w === 'compact',
+      isWordInOtherStylesheets: () => false,
+    });
+    expect(sfProbs.some((p) => p.code === 'unused-symbol' && p.message.includes('dead-iface'))).toBe(true);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('dead-card'))).toBe(true);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('dead-var'))).toBe(true);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('live-card'))).toBe(false);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('base-tpl'))).toBe(false);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('auto-on'))).toBe(false);
+
+    // 5. Exact 53-bit `WordIndex.fileHas` + JS-triggered `@keyframes` guard
+    const kfDoc = openDoc('file:///anim.css', '@keyframes js-spin { to { transform: rotate(360deg); } }\n@keyframes dead-spin { to { opacity: 0; } }\n');
+    const kfProbs = checkDoc(kfDoc.ast, kfDoc.src, kfDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: (w) => w === 'js-spin',
+    });
+    expect(kfProbs.some((p) => p.code === 'unused-symbol' && p.message.includes('dead-spin'))).toBe(true);
+    expect(kfProbs.some((p) => p.code === 'unused-symbol' && p.message.includes('js-spin'))).toBe(false);
+
+    const wi = new WordIndex();
+    wi.set('file:///a.css', '.alpha { color: red; }');
+    wi.set('file:///b.css', '.beta { color: blue; }');
+    expect(wi.fileHas('file:///a.css', 'alpha')).toBe(true);
+    expect(wi.fileHas('file:///a.css', 'beta')).toBe(false);
+    expect(wi.hasInOtherFile('alpha', 'file:///b.css')).toBe(true);
+    expect(wi.hasInOtherFile('alpha', 'file:///a.css')).toBe(false);
   });
 });

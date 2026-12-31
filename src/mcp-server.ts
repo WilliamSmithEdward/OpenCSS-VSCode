@@ -14,15 +14,15 @@ import {
   type IndexedDocEntry, type McpWorkspaceContext,
 } from './core/mcp-tools';
 import { openDoc } from './core/service';
-import { countWordOccurrencesAtLeast, mayMention, wordFilter } from './core/words';
+import { countWordOccurrencesAtLeast, maskSpans, wordFilter, WordIndex } from './core/words';
 
 const SUPPORTED_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const STYLE_EXT_RE = /\.(?:css|scss|less|pcss|postcss|sf)$/i;
-const MARKUP_EXT_RE = /\.(?:html?|jsx|tsx|vue|svelte|astro|twig|php)$/i;
+const MARKUP_EXT_RE = /\.(?:html?|jsx|tsx|vue|svelte|astro|twig|php|js|mjs|cjs|ts|mts|cts)$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt', 'coverage', '.vscode-test']);
 const MAX_FILES = 2000;
-const MAX_MARKUP_FILES = 2000;
+const MAX_MARKUP_FILES = 4000;
 const MAX_MARKUP_CANDIDATE_READS = 200;
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
@@ -36,7 +36,6 @@ interface CachedDiskEntry extends IndexedDocEntry {
 interface CachedMarkupMeta {
   path: string;
   relPath: string;
-  words: Uint32Array;
   mtimeMs: number;
   size: number;
 }
@@ -106,7 +105,7 @@ function isWithinRoot(root: string, candidate: string): boolean {
 
 function isExcludedRelPath(relPath: string, fullPath: string, extraExcludes: readonly RegExp[]): boolean {
   const norm = relPath.replace(/\\/g, '/').toLowerCase();
-  if (norm.endsWith('.min.css')) return true;
+  if (norm.endsWith('.min.css') || norm.endsWith('.min.js') || norm.endsWith('.min.mjs') || norm.endsWith('.d.ts')) return true;
   if (norm.startsWith('public/assets/') || norm.includes('/public/assets/')) return true;
   if (norm.startsWith('public/build/') || norm.includes('/public/build/')) return true;
   if (norm.startsWith('public/bundles/') || norm.includes('/public/bundles/')) return true;
@@ -155,6 +154,8 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
   readonly index = new Index();
   readonly docs = new Map<string, CachedDiskEntry>();
   private readonly markupIndex = new Map<string, CachedMarkupMeta>();
+  private readonly styleWordIndex = new WordIndex();
+  private readonly codeWordIndex = new WordIndex();
   private readonly rootLabels: readonly string[];
   private lastScanMs = 0;
 
@@ -240,22 +241,34 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
     return false;
   }
 
-  isSymbolUsed(name: string, defUri: string, defSrc: string): boolean {
-    const word = name.startsWith('%') ? name.slice(1) : name;
+  isSymbolUsed(
+    name: string,
+    defUri: string,
+    defSrc: string,
+    defComments?: readonly { start: number; end: number }[],
+  ): boolean {
+    if (!name) return true;
+    if (this.styleWordIndex.hasInOtherFile(name, defUri)) return true;
+    const cleanSrc = defComments && defComments.length > 0 ? maskSpans(defSrc, defComments) : defSrc;
+    return countWordOccurrencesAtLeast(cleanSrc, name, 2);
+  }
+
+  isWordInOtherStylesheets(word: string, defUri: string): boolean {
     if (!word) return true;
-    for (const entry of this.docs.values()) {
-      if (entry.uri === defUri) continue;
-      if (mayMention(entry.words, word)) return true;
-    }
-    return countWordOccurrencesAtLeast(defSrc, name, 2);
+    return this.styleWordIndex.hasInOtherFile(word, defUri);
+  }
+
+  isCodeWordUsed(word: string): boolean {
+    if (!word) return true;
+    return this.codeWordIndex.has(word);
   }
 
   markupFiles(word: string): readonly { relPath: string; content: string }[] {
     if (!word) return [];
     const out: { relPath: string; content: string }[] = [];
-    for (const meta of this.markupIndex.values()) {
+    for (const [uri, meta] of this.markupIndex) {
       if (out.length >= MAX_MARKUP_CANDIDATE_READS) break;
-      if (!mayMention(meta.words, word)) continue;
+      if (!this.codeWordIndex.fileHas(uri, word)) continue;
       const loaded = readBoundedSync(meta.path, MAX_FILE_BYTES);
       if (loaded?.content !== undefined) {
         out.push({ relPath: meta.relPath, content: loaded.content });
@@ -311,13 +324,15 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
           const loaded = readBoundedSync(full, MAX_FILE_BYTES, prev);
           if (!loaded || loaded.unchanged || loaded.content === undefined) continue;
           const doc = openDoc(uri, loaded.content, dialectForPath(full));
+          const clean = maskSpans(loaded.content, doc.comments);
           this.index.set(doc.info);
+          this.styleWordIndex.set(uri, clean);
           this.docs.set(uri, {
             path: full,
             relPath,
             uri,
             doc,
-            words: wordFilter(loaded.content),
+            words: wordFilter(clean),
             mtimeMs: loaded.mtimeMs,
             size: loaded.size,
           });
@@ -327,10 +342,10 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
           const prev = this.markupIndex.get(uri);
           const loaded = readBoundedSync(full, MAX_FILE_BYTES, prev);
           if (!loaded || loaded.unchanged || loaded.content === undefined) continue;
+          this.codeWordIndex.set(uri, loaded.content);
           this.markupIndex.set(uri, {
             path: full,
             relPath,
-            words: wordFilter(loaded.content),
             mtimeMs: loaded.mtimeMs,
             size: loaded.size,
           });
@@ -345,12 +360,14 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
     for (const uri of [...this.docs.keys()]) {
       if (!seenStyleUris.has(uri)) {
         this.docs.delete(uri);
+        this.styleWordIndex.delete(uri);
         this.index.remove(uri);
       }
     }
     for (const uri of [...this.markupIndex.keys()]) {
       if (!seenMarkupUris.has(uri)) {
         this.markupIndex.delete(uri);
+        this.codeWordIndex.delete(uri);
       }
     }
   }
@@ -490,7 +507,7 @@ export function createMcpMessageHandler(
 function startStdioServer(): void {
   const roots = resolveWorkspaceRoots(process.argv.slice(2), process.env);
   const excludes = parseExcludeGlobs(process.env);
-  const version = process.env.OPENCSS_VERSION || '1.2.2';
+  const version = process.env.OPENCSS_VERSION || '1.2.3';
   const workspace = new StdioWorkspaceIndex(roots, excludes);
   const handle = createMcpMessageHandler(workspace, version);
 

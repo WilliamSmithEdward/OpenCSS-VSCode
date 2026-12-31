@@ -54,6 +54,13 @@ const ACTIONS: readonly ActionRow[] = [
   },
   {
     kind: 'action',
+    label: 'Audit Dead CSS Across Workspace',
+    tip: 'Scan stylesheets and markup/scripts for unused symbols, CSS Module classes, selectors, empty blocks, ineffective properties, and broken imports.',
+    icon: 'trash',
+    command: 'opencss.auditDeadCss',
+  },
+  {
+    kind: 'action',
     label: 'Analyse Workspace (Stylelint)',
     tip: 'Run Stylelint across the workspace (trusted workspaces only).',
     icon: 'search',
