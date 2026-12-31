@@ -173,6 +173,11 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
 
     const fmt = callMcpTool('opencss_format', { code: '.a{color:red;display:flex;}', sortOrder: 'alphabetical' }, workspace);
     expect((fmt.result as { formatted: string }).formatted).toContain('  color: red;\n  display: flex;');
+
+    const fmtRules = callMcpTool('opencss_format', { code: '.z{padding:4px;display:flex;} :root{--a:1;}', sortOrder: 'concentric', sortRules: true }, workspace);
+    const fmtRulesOut = (fmtRules.result as { formatted: string }).formatted;
+    expect(fmtRulesOut.indexOf(':root')).toBeLessThan(fmtRulesOut.indexOf('.z'));
+    expect(fmtRulesOut.indexOf('display: flex')).toBeLessThan(fmtRulesOut.indexOf('padding: 4px'));
   });
 
   it('blocks path traversal, disambiguates multi-root workspaces, and speaks hardened MCP 2025-06-18 JSON-RPC 2.0', () => {

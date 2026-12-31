@@ -12,7 +12,7 @@ export const MCP_PROVIDER_ID = 'opencss.mcpServer';
 export function registerMcp(context: vscode.ExtensionContext, log: vscode.LogOutputChannel): vscode.Disposable[] {
   const disposables: vscode.Disposable[] = [];
   const serverScript = context.asAbsolutePath(join('out', 'mcp-server.js'));
-  const extVersion = (context.extension.packageJSON as { version?: string } | undefined)?.version ?? '1.2.3';
+  const extVersion = (context.extension.packageJSON as { version?: string } | undefined)?.version ?? '1.2.4';
 
   const getWorkspaceRoots = (): string[] =>
     (vscode.workspace.workspaceFolders ?? [])

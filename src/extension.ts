@@ -12,6 +12,7 @@ import { Workspace } from './workspace';
 /** Typed API exposed for the VS Code host integration test suite. */
 export interface OpenCssApi {
   ready(): Promise<void>;
+  codeReady(): Promise<void>;
   stats(): { files: number; symbols: number };
   todos(uri: vscode.Uri): vscode.Range[];
   settingsOpen(): boolean;
@@ -45,6 +46,7 @@ export function activate(context: vscode.ExtensionContext): OpenCssApi {
 
   return {
     ready: () => workspace.ready,
+    codeReady: () => workspace.codeReady,
     stats: () => ({ files: workspace.index.files.size, symbols: workspace.index.symbolCount }),
     todos: (uri) => todos.shown.get(uri.toString()) ?? [],
     settingsOpen: () => settings.isOpen(),

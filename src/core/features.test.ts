@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties } from './actions';
-import { checkDoc } from './checks';
+import { codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, sortPropertiesAndRules } from './actions';
+import { checkDoc, DEFAULT_SEVERITY } from './checks';
 import { contrastRatio, findColorsInValue, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
 import { formatCss } from './format';
@@ -522,5 +522,242 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(wi.fileHas('file:///a.css', 'beta')).toBe(false);
     expect(wi.hasInOtherFile('alpha', 'file:///b.css')).toBe(true);
     expect(wi.hasInOtherFile('alpha', 'file:///a.css')).toBe(false);
+  });
+
+  it('defaults dead-CSS rules to Problems-pane severities, gates cross-stack checks on complete code index, and hardens low-contrast', () => {
+    // VS Code's Problems pane hides `Hint` severity; dead-CSS rules must default to `warning` or `info`
+    for (const code of ['empty-ruleset', 'ineffective-property', 'unused-symbol', 'unused-custom-property', 'unused-selector'] as const) {
+      expect(['warning', 'info']).toContain(DEFAULT_SEVERITY[code]);
+    }
+
+    const deadDoc = openDoc(
+      'file:///app.css',
+      `:root {\n  --orphan-token: 12px;\n  --sf-btn-radius: 999px;\n  --vscode-editor-background: #000;\n}\n.orphan-cls { color: red; }\n#orphan-id { color: blue; }\n.used-cls { color: green; }\n.w-1\\/2 { width: 50%; }\n`,
+    );
+    const deadIdx = new Index();
+    deadIdx.set(deadDoc.info);
+
+    // Complete workspace code index -> surfaces unused selectors & custom properties at `info` (skipping --sf-*, --vscode-*, and escaped tokens)
+    const completeProbs = checkDoc(deadDoc.ast, deadDoc.src, deadDoc.comments, deadIdx, {
+      docUri: deadDoc.uri,
+      workspaceIndexed: true,
+      hasCompleteCodeIndex: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: (w) => w === 'used-cls',
+      isWordInOtherStylesheets: () => false,
+    });
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.severity === 'info' && p.message.includes('.orphan-cls'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.severity === 'info' && p.message.includes('#orphan-id'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.message.includes('.used-cls'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-selector' && p.message.includes('w-1'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.severity === 'info' && p.message.includes('--orphan-token'))).toBe(true);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.message.includes('--sf-btn-radius'))).toBe(false);
+    expect(completeProbs.some((p) => p.code === 'unused-custom-property' && p.message.includes('--vscode-editor-background'))).toBe(false);
+
+    // Pure CSS library / truncated code index (`hasCompleteCodeIndex: false`) -> stays silent on cross-stack selector/var/module checks
+    const pureCssProbs = checkDoc(deadDoc.ast, deadDoc.src, deadDoc.comments, deadIdx, {
+      docUri: deadDoc.uri,
+      workspaceIndexed: true,
+      hasCompleteCodeIndex: false,
+      isCssModule: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: () => false,
+      isWordInOtherStylesheets: () => false,
+    });
+    expect(pureCssProbs.some((p) => p.code === 'unused-selector' || p.code === 'unused-custom-property' || p.code === 'unused-symbol')).toBe(false);
+
+    // Contrast hardening: `@contrast-ignore`, `@contrast-role non-text`, non-static override invalidation, and `docUri` / `@theme dark` preference
+    const contrastIndex = new Index();
+    const otherTokens = openDoc('file:///old.sf.css', `@theme {\n  $color.fg: #777777;\n  $color.surface: #888888;\n}\n`, 'starfall');
+    const curSf = openDoc(
+      'file:///cur.sf.css',
+      `@theme {\n  $color.fg: #111111;\n  $color.surface: #ffffff;\n}\n@theme dark {\n  $color.fg: #ffffff;\n  $color.surface: #111111;\n}\n@template ok-card {\n  color: $color.fg;\n  background-color: $color.surface;\n  @dark {\n    color: $color.fg;\n    background-color: $color.surface;\n  }\n}\n@template ignored-icon {\n  @contrast-ignore;\n  color: #777777;\n  background-color: #888888;\n}\n@template non-text-bar {\n  @contrast-role non-text;\n  color: #777777;\n  background-color: #888888;\n}\n@template overridden {\n  color: #777777;\n  color: currentColor;\n  background-color: #888888;\n}\n@template genuinely-bad {\n  color: #777777;\n  background-color: #888888;\n}\n`,
+      'starfall',
+    );
+    contrastIndex.set(otherTokens.info);
+    contrastIndex.set(curSf.info);
+    const contrastProbs = checkDoc(curSf.ast, curSf.src, curSf.comments, contrastIndex, { docUri: curSf.uri }).filter((p) => p.code === 'low-contrast');
+    expect(contrastProbs).toHaveLength(1);
+    expect(curSf.src.slice(contrastProbs[0].start - 20, contrastProbs[0].end + 20)).toContain('#777777');
+    expect(contrastProbs[0].start).toBeGreaterThan(curSf.src.indexOf('genuinely-bad'));
+  });
+
+  it('sorts CSS/SCSS/StarfallCSS properties and rules logically while preserving cascade invariants and comments', () => {
+    // 1. Full stylesheet logical tiers: license header, @charset, @layer order, @import, :root, element LVHA,
+    //    BEM component grouping + LVHA pseudos, IDs, @media mobile-first ascending + print last, @keyframes alphabetical
+    const messyCss = [
+      '/*! License Header */',
+      '',
+      '@keyframes zoom-in { to { transform: scale(1); } from { transform: scale(0.9); } }',
+      '',
+      '@media print { .card { color: black; } }',
+      '@media (min-width: 1024px) { .card { padding: 24px; display: grid; } }',
+      '@media (min-width: 640px) { .card { padding: 16px; display: flex; } }',
+      '',
+      '#app { margin: 0; display: block; }',
+      '',
+      '.card__body { color: gray; display: block; }',
+      '/* Primary button */',
+      '.btn:active { opacity: 0.8; }',
+      '.btn:hover { opacity: 0.9; }',
+      '.btn--primary { color: white; background: blue; }',
+      '.btn { padding: 8px; display: inline-flex; }',
+      '.card { z-index: 2; position: relative; }',
+      '',
+      'a:hover { text-decoration: underline; }',
+      'a { color: blue; }',
+      '',
+      ':root { --space: 8px; --accent: blue; }',
+      '@import "./reset.css";',
+      '@layer reset, base, components;',
+      '@charset "UTF-8";',
+      '',
+    ].join('\n');
+
+    const doc = openDoc('file:///messy.css', messyCss);
+    const edit = sortPropertiesAndRules(doc, 'concentric');
+    expect(edit).toBeDefined();
+    const sorted = edit!.newText;
+
+    // Pinned license header stays at top, leading comment moves with `.btn:active`
+    expect(sorted.startsWith('/*! License Header */')).toBe(true);
+    expect(sorted.indexOf('/* Primary button */')).toBeLessThan(sorted.indexOf('.btn:active'));
+
+    // Tier order: @charset -> @layer order -> @import -> :root -> a -> a:hover -> .btn -> .btn:hover -> .btn:active -> .btn--primary -> .card -> .card__body -> #app -> @media 640 -> @media 1024 -> @media print -> @keyframes
+    const orderMarkers = [
+      '@charset "UTF-8";',
+      '@layer reset, base, components;',
+      '@import "./reset.css";',
+      ':root {',
+      'a {',
+      'a:hover {',
+      '.btn {',
+      '.btn:hover {',
+      '.btn:active {',
+      '.btn--primary {',
+      '.card {',
+      '.card__body {',
+      '#app {',
+      '@media (min-width: 640px)',
+      '@media (min-width: 1024px)',
+      '@media print',
+      '@keyframes zoom-in',
+    ];
+    for (let i = 1; i < orderMarkers.length; i++) {
+      const prevIdx = sorted.indexOf(orderMarkers[i - 1]);
+      const curIdx = sorted.indexOf(orderMarkers[i]);
+      expect(prevIdx, `Missing '${orderMarkers[i - 1]}'`).toBeGreaterThanOrEqual(0);
+      expect(curIdx, `Missing '${orderMarkers[i]}'`).toBeGreaterThan(prevIdx);
+    }
+
+    // Properties inside rules AND inside @media are sorted concentrically (`position` before `z-index`, `display` before `padding`)
+    expect(sorted.indexOf('position: relative;')).toBeLessThan(sorted.indexOf('z-index: 2;'));
+    expect(sorted.indexOf('display: inline-flex;')).toBeLessThan(sorted.indexOf('padding: 8px;'));
+    // Keyframe stops `to` / `from` keep their original order inside @keyframes
+    expect(sorted.indexOf('to {')).toBeLessThan(sorted.indexOf('from {'));
+
+    // Idempotent: running a second time produces no further edits
+    const second = sortPropertiesAndRules(openDoc('file:///messy.css', sorted), 'concentric');
+    expect(second).toBeUndefined();
+
+    // 2. Duplicate selectors preserve original cascade order; #region barriers keep sections intact
+    const dupAndRegion = [
+      '/* #region Buttons */',
+      '.z { color: red; }',
+      '.a { color: blue; }',
+      '/* #endregion */',
+      '.dup { color: red; }',
+      '.dup { color: green; }',
+    ].join('\n');
+    const dupRes = sortPropertiesAndRules(openDoc('file:///reg.css', dupAndRegion), 'concentric')!.newText;
+    expect(dupRes.indexOf('.a {')).toBeLessThan(dupRes.indexOf('.z {'));
+    expect(dupRes.indexOf('.z {')).toBeLessThan(dupRes.indexOf('/* #endregion */'));
+    expect(dupRes.indexOf('color: red;')).toBeLessThan(dupRes.indexOf('color: green;'));
+
+    // 3. StarfallCSS `.sf.css`: parent @template before extending child, and logical @slot -> @variant -> @state LVHA -> @md -> @dark
+    const sfMessy = [
+      '@template child-card extends base-card {',
+      '  @dark { color: white; }',
+      '  @md { padding: 24px; }',
+      '  @state disabled { opacity: 0.5; }',
+      '  @state hover { opacity: 0.9; }',
+      '  @variant primary + lg { padding: 12px; }',
+      '  @variant primary { color: blue; }',
+      '  @slot header { font-weight: 700; display: flex; }',
+      '}',
+      '@template base-card {',
+      '  padding: 8px;',
+      '  display: block;',
+      '}',
+    ].join('\n');
+    const sfSorted = sortPropertiesAndRules(openDoc('file:///ui.sf.css', sfMessy, 'starfall'), 'concentric')!.newText;
+    expect(sfSorted.indexOf('@template base-card')).toBeLessThan(sfSorted.indexOf('@template child-card'));
+    expect(sfSorted.indexOf('@slot header')).toBeLessThan(sfSorted.indexOf('@variant primary {'));
+    expect(sfSorted.indexOf('@variant primary {')).toBeLessThan(sfSorted.indexOf('@variant primary + lg'));
+    expect(sfSorted.indexOf('@variant primary + lg')).toBeLessThan(sfSorted.indexOf('@state hover'));
+    expect(sfSorted.indexOf('@state hover')).toBeLessThan(sfSorted.indexOf('@state disabled'));
+    expect(sfSorted.indexOf('@state disabled')).toBeLessThan(sfSorted.indexOf('@md'));
+    expect(sfSorted.indexOf('@md')).toBeLessThan(sfSorted.indexOf('@dark'));
+    expect(sfSorted.indexOf('display: block;')).toBeLessThan(sfSorted.indexOf('padding: 8px;'));
+
+    // 4. Comment-preserving `sortAllProperties` across rules and at-rules, alphabetical shorthand safety (`all`, `gap`, `inset`, `place-items`),
+    //    single-line `@media` preservation, and `:is()`/`:where()` component classification
+    const propsWithComments = [
+      '@template box {',
+      '  /* keep color comment */',
+      '  color: red;',
+      '  display: flex;',
+      '}',
+      '.z { z-index: 2; }',
+      '.a {',
+      '  gap: 8px;',
+      '  column-gap: 16px;',
+      '  place-items: center;',
+      '  align-items: start;',
+      '  inset: 0;',
+      '  bottom: 10px;',
+      '  all: unset;',
+      '  accent-color: blue;',
+      '}',
+    ].join('\n');
+    const propsDoc = openDoc('file:///props.sf.css', propsWithComments, 'starfall');
+    const propsOnly = sortAllProperties(propsDoc, 'alphabetical');
+    expect(propsOnly).toHaveLength(1);
+    const propsOut = propsOnly[0].newText;
+    // Rule order unchanged (`.z` stays before `.a`), comment preserved, Starfall `@template` declarations sorted
+    expect(propsOut.indexOf('.z {')).toBeLessThan(propsOut.indexOf('.a {'));
+    expect(propsOut).toContain('/* keep color comment */');
+    expect(propsOut.indexOf('color: red;')).toBeLessThan(propsOut.indexOf('display: flex;'));
+    // Alphabetical cascade safety: `all` stays before `accent-color`, and shorthands stay before their longhands
+    expect(propsOut.indexOf('all: unset;')).toBeLessThan(propsOut.indexOf('accent-color: blue;'));
+    expect(propsOut.indexOf('gap: 8px;')).toBeLessThan(propsOut.indexOf('column-gap: 16px;'));
+    expect(propsOut.indexOf('inset: 0;')).toBeLessThan(propsOut.indexOf('bottom: 10px;'));
+    expect(propsOut.indexOf('place-items: center;')).toBeLessThan(propsOut.indexOf('align-items: start;'));
+
+    // Single-line `@media` stays single-line, and `:is(.btn, .link)` / `:where(.card) .title` land in Component tier after elements (`p`)
+    const singleAndIs = [
+      ':is(.btn, .link) { color: blue; }',
+      ':where(.card) .title { font-weight: 700; }',
+      'p { margin: 0; }',
+      '@media (min-width: 640px) { .b { color: red; } .a { color: blue; } }',
+    ].join('\n');
+    const singleSorted = sortPropertiesAndRules(openDoc('file:///single.css', singleAndIs), 'concentric')!.newText;
+    expect(singleSorted.indexOf('p {')).toBeLessThan(singleSorted.indexOf(':is(.btn, .link)'));
+    expect(singleSorted.indexOf(':is(.btn, .link)')).toBeLessThan(singleSorted.indexOf(':where(.card) .title'));
+    expect(singleSorted).toContain('@media (min-width: 640px) { .a { color: blue; } .b { color: red; } }');
+
+    // 5. Rule quick-fix sort uses exact `rule.bodySpan` even when a leading comment contains `{`, and handles large `:root` blocks in O(n)
+    const braceInComment = '.box { /* { brace in comment */ color: red; display: flex; }';
+    const braceDoc = openDoc('file:///brace.css', braceInComment);
+    const braceAct = codeActions(braceDoc, { start: braceInComment.indexOf('color'), end: braceInComment.indexOf('color') }, [])
+      .find((a) => a.title.startsWith('Sort properties in rule'));
+    expect(braceAct).toBeDefined();
+    const braceEdit = braceAct!.edits[0];
+    const braceResult = `${braceInComment.slice(0, braceEdit.span.start)}${braceEdit.newText}${braceInComment.slice(braceEdit.span.end)}`;
+    expect(braceResult).toBe('.box { display: flex; /* { brace in comment */ color: red; }');
+
+    const bigRoot = `:root {\n${Array.from({ length: 1200 }, (_, i) => `  --tok-${String(1200 - i).padStart(4, '0')}: ${i}px;`).join('\n')}\n}\n`;
+    const bigSorted = sortPropertiesAndRules(openDoc('file:///big.css', bigRoot), 'concentric')!.newText;
+    expect(bigSorted.indexOf('--tok-0001:')).toBeLessThan(bigSorted.indexOf('--tok-1200:'));
   });
 });

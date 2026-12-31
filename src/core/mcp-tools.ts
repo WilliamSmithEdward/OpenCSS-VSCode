@@ -2,7 +2,7 @@
  * Pure, zero-dependency Model Context Protocol (MCP) tool, resource, and prompt engine.
  * Drives OpenCSS's standalone stdio MCP server (`src/mcp-server.ts`) with zero `vscode` imports.
  */
-import { sortAllProperties, type SortOrder } from './actions';
+import { sortAllProperties, sortPropertiesAndRules, type SortOrder } from './actions';
 import { checkDoc, DIAGNOSTIC_CODES, type Problem, type Severity } from './checks';
 import { contrastRatio, formatHex, formatHsl, formatOklch, formatRgb, parseColor, wcagRating } from './color';
 import { compileErrors } from './compile';
@@ -61,6 +61,7 @@ export interface McpWorkspaceContext {
   isSymbolUsed(name: string, defUri: string, defSrc: string, defComments?: readonly { start: number; end: number }[]): boolean;
   isCodeWordUsed?(word: string): boolean;
   isWordInOtherStylesheets?(word: string, defUri: string): boolean;
+  readonly hasCompleteCodeIndex?: boolean;
   markupFiles?(word: string): readonly { relPath: string; content: string }[];
 }
 
@@ -207,6 +208,7 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
         tabSize: { type: 'number', description: 'Indent width (default: 2).' },
         insertSpaces: { type: 'boolean', description: 'Use spaces instead of tabs (default: true).' },
         sortOrder: { type: 'string', enum: ['none', 'concentric', 'alphabetical'], description: 'Optional property sorting order (default: none).' },
+        sortRules: { type: 'boolean', description: 'Also sort rules logically (prelude, tokens/reset, elements, components with LVHA pseudos, IDs, breakpoints, @keyframes) before formatting (default: false).' },
       },
       additionalProperties: false,
     },
@@ -421,7 +423,9 @@ function lintSingleDoc(
     const problems: Problem[] = checkDoc(doc.ast, doc.src, doc.comments, ctx.index, {
       problems: true,
       severityOverrides: opts.severityOverrides,
+      docUri: doc.uri,
       workspaceIndexed: ctx.docs.size > 0,
+      hasCompleteCodeIndex: opts.checkUnused && Boolean(ctx.hasCompleteCodeIndex),
       isCssModule,
       isSymbolUsed: opts.checkUnused
         ? (_kind, name) => ctx.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
@@ -557,12 +561,12 @@ export function callMcpTool(
       const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' ? Math.floor(args.limit) : 100));
       const severityOverrides: Record<string, Severity> = {};
       for (const code of DIAGNOSTIC_CODES) severityOverrides[code] = 'off';
-      severityOverrides['empty-ruleset'] = 'hint';
-      severityOverrides['ineffective-property'] = 'hint';
-      severityOverrides['unused-symbol'] = 'hint';
-      severityOverrides['duplicate-property'] = 'hint';
-      severityOverrides['unused-selector'] = includeSelectors ? 'hint' : 'off';
-      severityOverrides['unused-custom-property'] = includeCustomProperties ? 'hint' : 'off';
+      severityOverrides['empty-ruleset'] = 'warning';
+      severityOverrides['ineffective-property'] = 'warning';
+      severityOverrides['unused-symbol'] = 'warning';
+      severityOverrides['duplicate-property'] = 'warning';
+      severityOverrides['unused-selector'] = includeSelectors ? 'info' : 'off';
+      severityOverrides['unused-custom-property'] = includeCustomProperties ? 'info' : 'off';
 
       const targets: IndexedDocEntry[] = [];
       if (filePath) {
@@ -931,9 +935,14 @@ export function callMcpTool(
       const tabSize = typeof args.tabSize === 'number' && args.tabSize >= 1 && args.tabSize <= 8 ? Math.floor(args.tabSize) : 2;
       const insertSpaces = args.insertSpaces !== false;
       const sortOrder = args.sortOrder === 'concentric' || args.sortOrder === 'alphabetical' ? args.sortOrder : 'none';
+      const sortRules = args.sortRules === true;
 
       let working = src;
-      if (sortOrder !== 'none') {
+      if (sortRules) {
+        const doc = openDoc('file:///format.css', working, dialect);
+        const edit = sortPropertiesAndRules(doc, sortOrder === 'alphabetical' ? 'alphabetical' : 'concentric');
+        if (edit) working = edit.newText;
+      } else if (sortOrder !== 'none') {
         const doc = openDoc('file:///format.css', working, dialect);
         const edits = sortAllProperties(doc, sortOrder as SortOrder).sort((a, b) => b.span.start - a.span.start);
         for (const e of edits) {

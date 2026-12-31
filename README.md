@@ -54,15 +54,17 @@ dependencies, no account, no telemetry, and no paid tier.
 - **Conservative Diagnostics, Dead-Code Auditing & Refactorings**: Syntax checks,
   `@property` and `calc()` structural validation, Baseline target gating
   (`widely-available`, `newly-available`, `latest`), conservative semantic and
-  cross-stack dead-code checks (`unknown-property`, `unknown-at-rule`,
-  `unknown-pseudo`, `unknown-custom-property`, `invalid-hex-color`,
-  `duplicate-property`, `empty-ruleset`, `ineffective-property`,
-  `unused-symbol` including CSS Module classes, opt-in `unused-selector` and
-  `unused-custom-property`, `broken-import`, `zero-unit`, `shorthand-override`,
-  `deprecated-property`, `unknown-keyframe`, `low-contrast`, `important-usage`
-  with `/* opencss-ignore-next-line */` and per-rule severity overrides),
-  **Audit Dead CSS Across Workspace** command, Concentric and alphabetical
-  property sorting, color format conversion, extract to `--custom-property`,
+  cross-stack dead-code checks surfaced directly in the Problems pane
+  (`unknown-property`, `unknown-at-rule`, `unknown-pseudo`,
+  `unknown-custom-property`, `invalid-hex-color`, `duplicate-property`,
+  `empty-ruleset`, `ineffective-property`, `unused-symbol` including CSS Module
+  classes, `unused-selector`, `unused-custom-property`, `broken-import`,
+  `zero-unit`, `shorthand-override`, `deprecated-property`, `unknown-keyframe`,
+  `low-contrast`, `important-usage` with `/* opencss-ignore-next-line */` and
+  per-rule severity overrides), **Audit Dead CSS Across Workspace** command,
+  **Sort Properties and Rules** (cascade-aware logical rule ordering with
+  BEM/LVHA grouping and breakpoint sorting plus Concentric or alphabetical
+  property sorting), color format conversion, extract to `--custom-property`,
   shorthand combining, and `@import` / `@use` organizing.
 - **Token-Verified Formatting & External Tools**: Built-in CSS/SCSS/Less
   formatter that verifies exact token-stream equivalence before emitting edits,
@@ -107,7 +109,7 @@ OpenCSS bundles a zero-dependency **Model Context Protocol (MCP)** server (`2025
   - `opencss_explain_specificity`: Selectors Level 4 `(a, b, c)` calculation and cascade ranking.
   - `opencss_explain_starfall`: Full 8-tier `@layer` breakdown, resolved `@theme` colors, and WCAG checks for `data-sf` / `sf()` attributes.
   - `opencss_find_references`: Cross-stack workspace reference search across stylesheets and HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP markup.
-  - `opencss_format`: Token-verified CSS/SCSS/Less/`.sf.css` formatter with optional concentric/alphabetical property sorting.
+  - `opencss_format`: Token-verified CSS/SCSS/Less/`.sf.css` formatter with optional concentric/alphabetical property sorting and logical rule sorting (`sortRules`).
 - **3 MCP Resources:** `opencss://workspace/summary`, `opencss://workspace/tokens`, `opencss://workspace/starfall-schema`.
 - **3 MCP Prompts:** `audit-css-dead-code`, `audit-wcag-contrast`, `inspect-starfall-design-system`.
 - Run **OpenCSS: Copy MCP Server Configuration** (or click it in the Launchpad) to use the same bundled MCP server from external MCP clients.

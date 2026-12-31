@@ -3,6 +3,7 @@
  * and open unsaved editors. Keyed by `uri.toString()` (never `uri.path`).
  */
 import { open } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { Span } from './core/ast';
 import { globToRegExp, matchesAny } from './core/glob';
@@ -23,14 +24,32 @@ const MAX_OPEN_CODE_INDEX_BYTES = 1_000_000;
 const MAX_EXCLUDE_CACHE_ENTRIES = 16;
 const MAX_CODE_FILES = 4000;
 const STYLE_GLOB = '**/*.{css,scss,less,pcss,postcss,sf}';
-const CODE_GLOB = '**/*.{html,htm,jsx,tsx,vue,svelte,astro,twig,php,js,mjs,cjs,ts,mts,cts}';
+const CODE_GLOB = '**/*.{html,htm,jsx,tsx,vue,svelte,astro,twig,php,js,mjs,cjs,ts,mts,cts,mdx,svg,hbs,handlebars,ejs,njk,erb,cshtml,razor,pug,liquid}';
 const STYLE_LANGS = new Set(['css', 'scss', 'less', 'postcss', 'starfall']);
 const CODE_LANGS = new Set([
   'html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro',
-  'twig', 'php', 'blade', 'javascript', 'typescript',
+  'twig', 'php', 'blade', 'javascript', 'typescript', 'mdx', 'handlebars',
+  'ejs', 'erb', 'razor', 'jade', 'pug', 'liquid', 'xml', 'svg',
 ]);
 const REAL_DOCUMENT_SCHEMES = new Set(['file', 'untitled', 'vscode-remote']);
+const IS_WIN = process.platform === 'win32';
 const utf8Decoder = new TextDecoder('utf-8');
+
+export function normFsPath(fsPath: string): string {
+  const resolved = resolve(fsPath);
+  return IS_WIN ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Returns a canonical URI string key that normalizes Windows drive-letter casing
+ * (`file:///F%3A/...` -> `file:///f%3A/...`) while staying round-trippable via `vscode.Uri.parse()`.
+ */
+export function canonicalUriString(uri: vscode.Uri): string {
+  if (IS_WIN && uri.scheme === 'file') {
+    return vscode.Uri.file(resolve(uri.fsPath)).toString();
+  }
+  return uri.toString();
+}
 
 export function isCodeLanguage(langId: string): boolean {
   return CODE_LANGS.has(langId);
@@ -49,13 +68,13 @@ export function isStyleLanguage(langId: string): boolean {
 }
 
 /**
- * True for real editable workspace documents (`file`, `untitled`, `vscode-remote`).
+ * True for real editable workspace documents (`file`, `untitled`, `vscode-remote` with no virtual query/fragment).
  * Excludes virtual diff/snapshot models (e.g. Copilot Edits `chat-editing-snapshot-text-model:`,
  * `git:`, `gitfs:`, review/diff panes) so "before" snapshots never pollute the workspace index
  * or produce duplicate diagnostics alongside the working file.
  */
 export function isRealDocumentUri(uri: vscode.Uri): boolean {
-  return REAL_DOCUMENT_SCHEMES.has(uri.scheme);
+  return REAL_DOCUMENT_SCHEMES.has(uri.scheme) && uri.query === '' && uri.fragment === '';
 }
 
 export function offsetOf(doc: Text, pos: vscode.Position): number {
@@ -101,8 +120,10 @@ export class Workspace implements vscode.Disposable {
   indexing = false;
   indexed = false;
   codeIndexed = false;
+  codeTruncated = false;
 
   private readonly openDocs = new Map<string, { version: number; doc: Doc }>();
+  private readonly fsPathToKey = new Map<string, string>();
   private readonly stale = new Set<vscode.TextDocument>();
   private readonly staleCode = new Set<vscode.TextDocument>();
   private readonly styleWordIndex = new WordIndex();
@@ -127,7 +148,9 @@ export class Workspace implements vscode.Disposable {
     const codeWatcher = vscode.workspace.createFileSystemWatcher(CODE_GLOB);
     const fromDisk = (uri: vscode.Uri): void => {
       if (this.disposed) return;
-      if (!this.openDocs.has(uri.toString()) && !this.excluded(uri)) {
+      const key = canonicalUriString(uri);
+      const prevKey = uri.scheme === 'file' ? this.fsPathToKey.get(normFsPath(uri.fsPath)) : undefined;
+      if (!this.openDocs.has(key) && (!prevKey || !this.openDocs.has(prevKey)) && !this.excluded(uri)) {
         this.queueDiskIndex(uri);
       }
     };
@@ -143,10 +166,13 @@ export class Workspace implements vscode.Disposable {
       watcher.onDidCreate(fromDisk),
       watcher.onDidDelete((uri) => {
         if (this.disposed) return;
-        const key = uri.toString();
+        const key = canonicalUriString(uri);
+        const mappedKey = uri.scheme === 'file' ? this.fsPathToKey.get(normFsPath(uri.fsPath)) : undefined;
         this.pendingDisk.delete(key);
-        if (!this.openDocs.has(key)) {
+        if (mappedKey) this.pendingDisk.delete(mappedKey);
+        if (!this.openDocs.has(key) && (!mappedKey || !this.openDocs.has(mappedKey))) {
           this.forget(key);
+          if (mappedKey && mappedKey !== key) this.forget(mappedKey);
           this.scheduleChange();
         }
       }),
@@ -154,7 +180,7 @@ export class Workspace implements vscode.Disposable {
       codeWatcher.onDidCreate(fromCodeDisk),
       codeWatcher.onDidDelete((uri) => {
         if (this.disposed) return;
-        const key = uri.toString();
+        const key = canonicalUriString(uri);
         this.pendingCodeDisk.delete(key);
         if (this.codeWordIndex.delete(key)) {
           this.scheduleChange(300);
@@ -168,7 +194,10 @@ export class Workspace implements vscode.Disposable {
         } else if (isCodeLanguage(d.languageId) && !isSkippedCodePath(d.uri.fsPath)) {
           const text = d.getText();
           if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
-            this.codeWordIndex.set(d.uri.toString(), text);
+            const key = canonicalUriString(d.uri);
+            const isNew = !this.codeWordIndex.hasFile(key);
+            this.codeWordIndex.set(key, text);
+            if (isNew) this.scheduleChange(300);
           }
         }
       }),
@@ -185,14 +214,17 @@ export class Workspace implements vscode.Disposable {
       }),
       vscode.workspace.onDidCloseTextDocument((d) => {
         if (this.disposed) return;
-        const key = d.uri.toString();
+        const key = canonicalUriString(d.uri);
+        const mappedKey = d.uri.scheme === 'file' ? this.fsPathToKey.get(normFsPath(d.uri.fsPath)) : undefined;
         this.stale.delete(d);
         this.staleCode.delete(d);
-        if (this.openDocs.delete(key)) {
+        const removedOpen = this.openDocs.delete(key) || (mappedKey !== undefined && mappedKey !== key && this.openDocs.delete(mappedKey));
+        if (removedOpen) {
           if (d.uri.scheme === 'file' && !this.excluded(d.uri)) {
             this.queueDiskIndex(d.uri);
           } else {
             this.forget(key);
+            if (mappedKey && mappedKey !== key) this.forget(mappedKey);
             this.scheduleChange();
           }
         } else if (isCodeLanguage(d.languageId)) {
@@ -229,7 +261,7 @@ export class Workspace implements vscode.Disposable {
 
   private queueDiskIndex(uri: vscode.Uri): void {
     if (this.disposed) return;
-    this.pendingDisk.set(uri.toString(), uri);
+    this.pendingDisk.set(canonicalUriString(uri), uri);
     if (this.diskFlushTimer) clearTimeout(this.diskFlushTimer);
     this.diskFlushTimer = setTimeout(() => {
       this.diskFlushTimer = undefined;
@@ -245,7 +277,9 @@ export class Workspace implements vscode.Disposable {
       if (this.disposed) return;
       await Promise.all(
         uris.slice(i, i + WATCHER_BATCH).map((uri) => {
-          if (this.disposed || this.openDocs.has(uri.toString())) return Promise.resolve();
+          const key = canonicalUriString(uri);
+          const prevKey = uri.scheme === 'file' ? this.fsPathToKey.get(normFsPath(uri.fsPath)) : undefined;
+          if (this.disposed || this.openDocs.has(key) || (prevKey !== undefined && this.openDocs.has(prevKey))) return Promise.resolve();
           return this.indexFile(uri);
         }),
       );
@@ -255,7 +289,7 @@ export class Workspace implements vscode.Disposable {
 
   private queueCodeDiskIndex(uri: vscode.Uri): void {
     if (this.disposed) return;
-    this.pendingCodeDisk.set(uri.toString(), uri);
+    this.pendingCodeDisk.set(canonicalUriString(uri), uri);
     if (this.codeFlushTimer) clearTimeout(this.codeFlushTimer);
     this.codeFlushTimer = setTimeout(() => {
       this.codeFlushTimer = undefined;
@@ -278,6 +312,15 @@ export class Workspace implements vscode.Disposable {
 
   get fileCount(): number {
     return this.index.files.size;
+  }
+
+  get codeFileCount(): number {
+    return this.codeWordIndex.size;
+  }
+
+  /** True once workspace markup/script indexing completed with at least one file and without hitting the file cap. */
+  get hasCompleteCodeIndex(): boolean {
+    return this.codeIndexed && !this.codeTruncated && this.codeWordIndex.size > 0;
   }
 
   get trackedFiles(): ReadonlyMap<string, { fsPath: string; info: FileInfo }> {
@@ -358,14 +401,29 @@ export class Workspace implements vscode.Disposable {
   }
 
   private forget(key: string): void {
+    const prevDisk = this.diskDocs.get(key);
     this.index.remove(key);
     this.styleWordIndex.delete(key);
     this.diskDocs.delete(key);
     this.cacheDelete(key);
+    if (prevDisk) {
+      const norm = normFsPath(prevDisk.fsPath);
+      if (this.fsPathToKey.get(norm) === key) this.fsPathToKey.delete(norm);
+    }
+  }
+
+  private deduplicateFileKey(fsPath: string, key: string): void {
+    const norm = normFsPath(fsPath);
+    const prev = this.fsPathToKey.get(norm);
+    if (prev && prev !== key) {
+      this.openDocs.delete(prev);
+      this.forget(prev);
+    }
+    this.fsPathToKey.set(norm, key);
   }
 
   private updateOpen(document: vscode.TextDocument): Doc {
-    const key = document.uri.toString();
+    const key = canonicalUriString(document.uri);
     const real = isRealDocumentUri(document.uri);
     const existing = real ? this.openDocs.get(key) : undefined;
     if (existing && existing.version === document.version) {
@@ -388,6 +446,7 @@ export class Workspace implements vscode.Disposable {
         }
       : openDoc(key, src, dialect);
     if (real && !document.isClosed && !this.disposed) {
+      if (document.uri.scheme === 'file') this.deduplicateFileKey(document.uri.fsPath, key);
       this.openDocs.set(key, { version: document.version, doc });
       if (src.length <= openLimit) {
         const clean = maskSpans(src, doc.comments);
@@ -418,10 +477,11 @@ export class Workspace implements vscode.Disposable {
       for (const d of this.staleCode) {
         if (d.isClosed) continue;
         const text = d.getText();
+        const key = canonicalUriString(d.uri);
         if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
-          this.codeWordIndex.set(d.uri.toString(), text);
+          this.codeWordIndex.set(key, text);
         } else {
-          this.codeWordIndex.delete(d.uri.toString());
+          this.codeWordIndex.delete(key);
         }
       }
       this.staleCode.clear();
@@ -439,12 +499,14 @@ export class Workspace implements vscode.Disposable {
     this.indexing = true;
     this.indexed = false;
     this.codeIndexed = false;
+    this.codeTruncated = false;
     const run = (async () => {
       try {
         this.index.clear();
         this.styleWordIndex.clear();
         this.codeWordIndex.clear();
         this.diskDocs.clear();
+        this.fsPathToKey.clear();
         this.diskDocCache.clear();
         this.diskDocCacheBytes = 0;
 
@@ -457,7 +519,7 @@ export class Workspace implements vscode.Disposable {
           } else if (isCodeLanguage(d.languageId) && !isSkippedCodePath(d.uri.fsPath)) {
             const text = d.getText();
             if (text.length <= MAX_OPEN_CODE_INDEX_BYTES) {
-              this.codeWordIndex.set(d.uri.toString(), text);
+              this.codeWordIndex.set(canonicalUriString(d.uri), text);
             }
           }
         }
@@ -469,7 +531,9 @@ export class Workspace implements vscode.Disposable {
           if (this.disposed || gen !== this.scanGen) return;
           await Promise.all(
             uris.slice(i, i + BATCH).map((uri) => {
-              if (this.disposed || gen !== this.scanGen || this.openDocs.has(uri.toString())) return Promise.resolve();
+              const key = canonicalUriString(uri);
+              const mappedKey = uri.scheme === 'file' ? this.fsPathToKey.get(normFsPath(uri.fsPath)) : undefined;
+              if (this.disposed || gen !== this.scanGen || this.openDocs.has(key) || (mappedKey !== undefined && this.openDocs.has(mappedKey))) return Promise.resolve();
               return this.indexFile(uri);
             }),
           );
@@ -498,19 +562,20 @@ export class Workspace implements vscode.Disposable {
     }
     try {
       const uris = await vscode.workspace.findFiles(CODE_GLOB, this.excludeGlob(), MAX_CODE_FILES);
+      this.codeTruncated = uris.length >= MAX_CODE_FILES;
       for (let i = 0; i < uris.length; i += BATCH) {
         if (this.disposed || gen !== this.scanGen) return;
         await Promise.all(
           uris.slice(i, i + BATCH).map((uri) => {
             if (this.disposed || gen !== this.scanGen || isSkippedCodePath(uri.fsPath)) return Promise.resolve();
-            if (this.codeWordIndex.hasFile(uri.toString())) return Promise.resolve();
+            if (this.codeWordIndex.hasFile(canonicalUriString(uri))) return Promise.resolve();
             return this.indexCodeFile(uri);
           }),
         );
       }
       if (this.disposed || gen !== this.scanGen) return;
       this.codeIndexed = true;
-      this.log.info(`Indexed ${this.codeWordIndex.size} markup/script files for cross-stack dead-CSS checks`);
+      this.log.info(`Indexed ${this.codeWordIndex.size} markup/script files for cross-stack dead-CSS checks${this.codeTruncated ? ' (capped)' : ''}`);
       this.changed.fire();
     } catch {
       // Non-fatal background code scan error
@@ -519,7 +584,7 @@ export class Workspace implements vscode.Disposable {
 
   private async indexCodeFile(uri: vscode.Uri): Promise<void> {
     if (this.disposed || uri.scheme !== 'file' || isSkippedCodePath(uri.fsPath)) return;
-    const key = uri.toString();
+    const key = canonicalUriString(uri);
     const maxSize = this.maxFileSize(uri);
     try {
       const fh = await open(uri.fsPath, 'r');
@@ -545,7 +610,7 @@ export class Workspace implements vscode.Disposable {
   private async indexFile(uri: vscode.Uri): Promise<void> {
     if (this.disposed || uri.scheme !== 'file') return;
     const maxSize = this.maxFileSize(uri);
-    const key = uri.toString();
+    const key = canonicalUriString(uri);
     try {
       const fh = await open(uri.fsPath, 'r');
       try {
@@ -559,6 +624,7 @@ export class Workspace implements vscode.Disposable {
         const src = utf8Decoder.decode(buf);
         const doc = openDoc(key, src, dialectForPath(uri.fsPath));
         const clean = maskSpans(src, doc.comments);
+        this.deduplicateFileKey(uri.fsPath, key);
         this.index.set(doc.info);
         this.styleWordIndex.set(key, clean);
         this.diskDocs.set(key, { fsPath: uri.fsPath, info: doc.info });
@@ -681,6 +747,7 @@ export class Workspace implements vscode.Disposable {
     this.pendingCodeDisk.clear();
     for (const d of this.disposables) d.dispose();
     this.openDocs.clear();
+    this.fsPathToKey.clear();
     this.stale.clear();
     this.staleCode.clear();
     this.styleWordIndex.clear();
