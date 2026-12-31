@@ -2,7 +2,7 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
-## Unreleased
+## 1.2.4
 
 - **Eliminate remaining stale contrast lints during uncommitted Copilot edits**:
   - Guarded disk-based `starfall check` runs when any stylesheet (`.sf.css`, `.sf`, `.css`) or `starfall.config.*` in the folder has uncommitted (`isDirty`) edits, broadened invalidation and `onSave` triggers to include `.css` and `starfall.config.*`, added per-file mutation sequence tracking (`fileLastMutated`) and superseded-run cancellation (`starfallPending`), cleared stale CLI diagnostics when already-dirty files open, and triggered automatic debounced re-checks on clean rollbacks (`Undo` / `Discard` or closing a dirty tab without saving).
