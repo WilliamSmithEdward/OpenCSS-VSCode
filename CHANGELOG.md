@@ -2,6 +2,11 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.2.1
+
+- Omit `cwd` from `McpStdioServerDefinition` so VS Code no longer flags the built-in OpenCSS MCP server as "Partially supported" (`workingDirectoryNotPortable`); all workspace roots continue to be passed explicitly via `OPENCSS_WORKSPACE_ROOTS`.
+- Keep workspace roots empty when `OPENCSS_WORKSPACE_ROOTS` is explicitly `"[]"` (empty VS Code window) instead of falling back to `process.cwd()`.
+
 ## 1.2.0
 
 - **Built-in Model Context Protocol (MCP) Server**: Exposes a zero-dependency stdio MCP server (`2025-06-18` / `2025-03-26` / `2024-11-05`) natively to VS Code (`vscode.lm.registerMcpServerDefinitionProvider`, `opencss.mcp.enable`) with 8 read-only tools (`opencss_lint`, `opencss_dead_code`, `opencss_lookup_symbol`, `opencss_check_contrast`, `opencss_explain_specificity`, `opencss_explain_starfall`, `opencss_find_references`, `opencss_format`), 3 workspace resources (`summary`, `tokens`, `starfall-schema`), 3 workflow prompts, cross-stack stylesheet + markup (`HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP`) reference search, multi-root workspace support, strict canonical workspace-root confinement, and an **OpenCSS: Copy MCP Server Configuration** command for external AI agents.
