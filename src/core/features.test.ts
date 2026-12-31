@@ -505,7 +505,16 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('base-tpl'))).toBe(false);
     expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('auto-on'))).toBe(false);
 
-    // 5. Exact 53-bit `WordIndex.fileHas` matches exact tokens per file
+    // 5. Exact 53-bit `WordIndex.fileHas` + JS-triggered `@keyframes` guard
+    const kfDoc = openDoc('file:///anim.css', '@keyframes js-spin { to { transform: rotate(360deg); } }\n@keyframes dead-spin { to { opacity: 0; } }\n');
+    const kfProbs = checkDoc(kfDoc.ast, kfDoc.src, kfDoc.comments, new Index(), {
+      workspaceIndexed: true,
+      isSymbolUsed: () => false,
+      isCodeWordUsed: (w) => w === 'js-spin',
+    });
+    expect(kfProbs.some((p) => p.code === 'unused-symbol' && p.message.includes('dead-spin'))).toBe(true);
+    expect(kfProbs.some((p) => p.code === 'unused-symbol' && p.message.includes('js-spin'))).toBe(false);
+
     const wi = new WordIndex();
     wi.set('file:///a.css', '.alpha { color: red; }');
     wi.set('file:///b.css', '.beta { color: blue; }');

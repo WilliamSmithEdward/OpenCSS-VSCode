@@ -14,7 +14,7 @@ import {
   type IndexedDocEntry, type McpWorkspaceContext,
 } from './core/mcp-tools';
 import { openDoc } from './core/service';
-import { countWordOccurrencesAtLeast, maskSpans, mayMention, wordFilter, WordIndex } from './core/words';
+import { countWordOccurrencesAtLeast, maskSpans, wordFilter, WordIndex } from './core/words';
 
 const SUPPORTED_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
@@ -36,7 +36,6 @@ interface CachedDiskEntry extends IndexedDocEntry {
 interface CachedMarkupMeta {
   path: string;
   relPath: string;
-  words: Uint32Array;
   mtimeMs: number;
   size: number;
 }
@@ -267,9 +266,9 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
   markupFiles(word: string): readonly { relPath: string; content: string }[] {
     if (!word) return [];
     const out: { relPath: string; content: string }[] = [];
-    for (const meta of this.markupIndex.values()) {
+    for (const [uri, meta] of this.markupIndex) {
       if (out.length >= MAX_MARKUP_CANDIDATE_READS) break;
-      if (!mayMention(meta.words, word)) continue;
+      if (!this.codeWordIndex.fileHas(uri, word)) continue;
       const loaded = readBoundedSync(meta.path, MAX_FILE_BYTES);
       if (loaded?.content !== undefined) {
         out.push({ relPath: meta.relPath, content: loaded.content });
@@ -347,7 +346,6 @@ export class StdioWorkspaceIndex implements McpWorkspaceContext {
           this.markupIndex.set(uri, {
             path: full,
             relPath,
-            words: wordFilter(loaded.content),
             mtimeMs: loaded.mtimeMs,
             size: loaded.size,
           });
@@ -509,7 +507,7 @@ export function createMcpMessageHandler(
 function startStdioServer(): void {
   const roots = resolveWorkspaceRoots(process.argv.slice(2), process.env);
   const excludes = parseExcludeGlobs(process.env);
-  const version = process.env.OPENCSS_VERSION || '1.2.2';
+  const version = process.env.OPENCSS_VERSION || '1.2.3';
   const workspace = new StdioWorkspaceIndex(roots, excludes);
   const handle = createMcpMessageHandler(workspace, version);
 

@@ -14,7 +14,7 @@ import { compareSpecificity, computeSelectorSpecificity, formatSpecificity } fro
 import { explainDataSfToken, findAllDataSfContrastIssues, findDataSfContrastIssue, parseDataSfTokens, STARFALL_UI_MAP } from './starfall';
 import type { CssSymbolKind } from './symbols';
 import { versionErrors, type BaselineTarget } from './versions';
-import { findWordOccurrences, mayMention } from './words';
+import { findWordOccurrences, mayMention, toCamelCase } from './words';
 
 export interface McpToolAnnotations {
   title: string;
@@ -865,24 +865,33 @@ export function callMcpTool(
         }
       }
 
-      // Cross-stack markup reference search (HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP) for markup-visible symbols
+      // Cross-stack markup/script reference search (HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS) for markup-visible symbols
       const STYLESHEET_ONLY_KINDS = new Set<CssSymbolKind>([
         'scss-mixin', 'scss-function', 'scss-placeholder', 'scss-var', 'less-var', 'sf-macro', 'sf-interface', 'sf-block', 'layer',
       ]);
       if (includeMarkup && references.length < limit && ctx.markupFiles && (!anchorKind || !STYLESHEET_ONLY_KINDS.has(anchorKind))) {
-        const markupNeedle = anchorKind === 'sf-slot' ? `@${searchWord}` : searchWord;
-        for (const mf of ctx.markupFiles(markupNeedle)) {
+        const primaryNeedle = anchorKind === 'sf-slot' ? `@${searchWord}` : searchWord;
+        const camelNeedle = anchorKind === 'class' ? toCamelCase(searchWord) : primaryNeedle;
+        const needles = camelNeedle !== primaryNeedle ? [primaryNeedle, camelNeedle] : [primaryNeedle];
+        const seenHit = new Set<string>();
+        for (const needle of needles) {
           if (references.length >= limit) break;
-          const hits = findWordOccurrences(mf.content, markupNeedle, limit - references.length);
-          for (const off of hits) {
-            const lc = lineColAt(mf.content, off);
-            references.push({
-              file: mf.relPath,
-              line: lc.line,
-              column: lc.column,
-              snippet: lineSnippetAt(mf.content, off),
-              inMarkup: true,
-            });
+          for (const mf of ctx.markupFiles(needle)) {
+            if (references.length >= limit) break;
+            const hits = findWordOccurrences(mf.content, needle, limit - references.length);
+            for (const off of hits) {
+              const lc = lineColAt(mf.content, off);
+              const hitKey = `${mf.relPath}:${lc.line}:${lc.column}`;
+              if (seenHit.has(hitKey)) continue;
+              seenHit.add(hitKey);
+              references.push({
+                file: mf.relPath,
+                line: lc.line,
+                column: lc.column,
+                snippet: lineSnippetAt(mf.content, off),
+                inMarkup: true,
+              });
+            }
           }
         }
       }

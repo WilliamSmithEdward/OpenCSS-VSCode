@@ -555,7 +555,7 @@ export function checkDoc(
         if (options.isSymbolUsed) {
           if (stmt.name === 'keyframes' || stmt.name === '-webkit-keyframes' || stmt.name === '-moz-keyframes') {
             const kfName = stmt.prelude.replace(/^['"]|['"]$/g, '').trim();
-            if (kfName && !options.isSymbolUsed('keyframes', kfName)) {
+            if (kfName && !options.isSymbolUsed('keyframes', kfName) && !(options.isCodeWordUsed?.(kfName) ?? false)) {
               emit('unused-symbol', `@keyframes '${kfName}' appears unused in the workspace`, stmt.preludeSpan.start, stmt.preludeSpan.end, undefined, true);
             }
           } else if (stmt.name === 'mixin' || stmt.name === 'function' || (ast.dialect === 'starfall' && stmt.name === 'macro')) {

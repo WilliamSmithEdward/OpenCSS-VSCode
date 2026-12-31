@@ -2,6 +2,15 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.2.3
+
+- **Cross-stack dead-CSS engine & exact 53-bit `WordIndex`**:
+  - Added exact O(1) 53-bit inverted word-hash indexing (`WordIndex` with `fileHas()`, eliminating multi-file 256-bit Bloom collisions) across both stylesheets and background-indexed workspace HTML/JSX/TSX/Vue/Svelte/Astro/Twig/PHP/JS/TS files, with comment masking (`maskSpans`) so commented-out usages no longer hide dead CSS and debounced open-file hashing (`staleCode`).
+  - Added automatic dead CSS Module class detection (`*.module.{css,scss,less,pcss}`) with `camelCase` lookup (`styles.btnPrimary`), full `:global(...)` / `:global .x` / `:global { ... }` exemption, element-qualified and chained selector support, `DiagnosticTag.Unnecessary`, and 1-click removal quick fixes.
+  - Added opt-in cross-stack `unused-selector` (unreferenced `.class`, `#id`, and Starfall `@template`/`@variant`/`@slot` respecting `@default` and `@use`), JS/HTML-aware `unused-custom-property` and `@keyframes` checks, plus **OpenCSS: Audit Dead CSS Across Workspace** (`opencss.auditDeadCss`) in the Command Palette and Launchpad.
+  - Expanded stylesheet dead-code checks: empty wrapper at-rules (`@media`, `@supports`, `@container`, `@scope`, `@starting-style`), unused `sass:*` and aliased SCSS `@use` namespaces (without false positives on side-effect local partials), unused private SCSS `$_*` variables, unused `container-name` and `container:` shorthands, unused Starfall `@interface` contracts, dead duplicate property overrides across identical sibling rules (preserving `!important` and progressive fallbacks), and expanded `ineffective-property` no-ops (`display: contents`, `vertical-align` on block/flex/grid, `float` on absolute/fixed, `border-style: none|hidden` with `border-width`/`border-color`, `overflow: visible` with `resize` or 2-value `text-overflow: ellipsis`).
+  - Upgraded MCP `opencss_dead_code` (with CSS Modules, `includeSelectors`, and JS/TS-aware `includeCustomProperties`) and `opencss_find_references` (exact `codeWordIndex.fileHas()` lookup and CSS Module `camelCase` TSX/JS matches).
+
 ## 1.2.2
 
 - **Eliminated remaining stale VS Code diagnostic paths across Stylelint, StarfallCSS CLI, built-in diagnostics, and workspace indexing**:

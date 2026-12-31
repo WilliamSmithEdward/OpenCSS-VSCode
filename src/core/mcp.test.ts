@@ -139,6 +139,10 @@ describe('OpenCSS MCP Server (tools, resources, prompts, protocol, confinement)'
     const slotRefs = callMcpTool('opencss_find_references', { symbol: '@header' }, workspace);
     expect((slotRefs.result as { references: { inMarkup?: boolean }[] }).references.some((r) => r.inMarkup === true)).toBe(true);
 
+    // CSS Module camelCase reference lookup finds `styles.btnPrimary` in Button.tsx
+    const modRefs = callMcpTool('opencss_find_references', { symbol: '.btn-primary' }, workspace);
+    expect((modRefs.result as { references: { file: string; inMarkup?: boolean }[] }).references.some((r) => r.file === 'Button.tsx' && r.inMarkup === true)).toBe(true);
+
     const oversized = callMcpTool('opencss_find_references', { symbol: 'a'.repeat(300) }, workspace);
     expect(oversized.isError).toBe(true);
   });
