@@ -582,7 +582,8 @@ export function checkDoc(
             if (m) {
               const tplName = m[1];
               const extendedByOther = index.allOfKind('sf-template').some((t) => t.name !== tplName && t.syntax?.split(',').some((p) => p.trim() === tplName));
-              if (!extendedByOther && !options.isCodeWordUsed(tplName) && !(options.isWordInOtherStylesheets?.(tplName) ?? false)) {
+              const usedInStyles = options.isSymbolUsed?.('sf-template', tplName) ?? (options.isWordInOtherStylesheets?.(tplName) ?? false);
+              if (!extendedByOther && !usedInStyles && !options.isCodeWordUsed(tplName)) {
                 const idx = src.indexOf(tplName, stmt.preludeSpan.start);
                 const start = idx >= 0 ? idx : stmt.preludeSpan.start;
                 emit('unused-selector', `Starfall @template '${tplName}' appears unreferenced across workspace markup and scripts`, start, start + tplName.length, undefined, true);
@@ -602,7 +603,9 @@ export function checkDoc(
             const m = /^([a-zA-Z_-][a-zA-Z0-9_-]*)/.exec(stmt.prelude);
             if (m && !stmt.prelude.includes('+')) {
               const varName = m[1];
-              if (!options.isCodeWordUsed(varName)) {
+              // Skip variants referenced by `@default <variant>` or elsewhere in `.sf.css`
+              const usedInStyles = options.isSymbolUsed?.('sf-variant', varName) ?? false;
+              if (!usedInStyles && !options.isCodeWordUsed(varName)) {
                 const idx = src.indexOf(varName, stmt.preludeSpan.start);
                 const start = idx >= 0 ? idx : stmt.preludeSpan.start;
                 emit('unused-selector', `Starfall @variant '${varName}' appears unreferenced across workspace markup and scripts`, start, start + varName.length, undefined, true);
@@ -818,11 +821,12 @@ export function checkDoc(
         }
       }
       const overflowVal = seenProps.get('overflow')?.value.trim().toLowerCase();
+      const overflowFirst = overflowVal?.split(/\s+/)[0];
       const overflowXVal = seenProps.get('overflow-x')?.value.trim().toLowerCase();
       const overflowYVal = seenProps.get('overflow-y')?.value.trim().toLowerCase();
       const teDecl = seenProps.get('text-overflow');
       if (teDecl && teDecl.value.trim().toLowerCase() === 'ellipsis') {
-        const horizOverflowVisible = overflowXVal === 'visible' || (!overflowXVal && (!overflowVal || overflowVal === 'visible'));
+        const horizOverflowVisible = overflowXVal === 'visible' || (!overflowXVal && (!overflowFirst || overflowFirst === 'visible'));
         if (horizOverflowVisible) {
           emit('ineffective-property', `'text-overflow: ellipsis' requires 'overflow: hidden' (or 'clip'/'auto'/'scroll') to take effect`, teDecl.propertySpan.start, teDecl.propertySpan.end);
         }

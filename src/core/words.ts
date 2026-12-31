@@ -153,6 +153,8 @@ export function hashWord53(str: string, start = 0, end = str.length): number {
   return (h1 >>> 0) * 2097152 + (h2 >>> 11);
 }
 
+const MAX_INDEXED_WORDS_PER_FILE = 16_384;
+
 function extractWordHashes(src: string): Float64Array {
   const unique = new Set<number>();
   const len = src.length;
@@ -163,6 +165,7 @@ function extractWordHashes(src: string): Float64Array {
       i++;
       while (i < len && isWordChar(src.charCodeAt(i))) i++;
       unique.add(hashWord53(src, start, i));
+      if (unique.size >= MAX_INDEXED_WORDS_PER_FILE) break;
     } else {
       i++;
     }
@@ -229,6 +232,27 @@ export class WordIndex {
   clear(): void {
     this.files.clear();
     this.counts.clear();
+  }
+
+  /** True if every word token in `query` appears in the indexed file `key` (exact O(log W)). */
+  fileHas(key: string, query: string): boolean {
+    const arr = this.files.get(key);
+    if (!arr) return false;
+    let matchedAny = false;
+    const len = query.length;
+    let i = 0;
+    while (i < len) {
+      if (isWordChar(query.charCodeAt(i))) {
+        const start = i;
+        i++;
+        while (i < len && isWordChar(query.charCodeAt(i))) i++;
+        if (!binarySearchHash(arr, hashWord53(query, start, i))) return false;
+        matchedAny = true;
+      } else {
+        i++;
+      }
+    }
+    return matchedAny;
   }
 
   /** True if every word token in `query` appears in at least one indexed file (O(1)). */

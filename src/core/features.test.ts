@@ -15,7 +15,7 @@ import { openDoc } from './service';
 import { computeSelectorSpecificity, formatSpecificity, resolveNestedSelector } from './specificity';
 import { parseStylelintJson } from './tools';
 import { versionErrors } from './versions';
-import { mayMention, wordFilter } from './words';
+import { countWordOccurrencesAtLeast, mayMention, wordFilter, WordIndex } from './words';
 
 describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencies', () => {
   it('parses and converts colors across Hex, RGB, HSL, OKLCH and computes WCAG contrast', () => {
@@ -413,7 +413,7 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     // 1. Empty wrapper at-rules (not @layer ordering) + expanded ineffective-property + sibling rule dead overrides
     const cssDoc = openDoc(
       'file:///dead-suite.css',
-      `@layer base, components;\n@media (min-width: 768px) {}\n@supports (display: grid) {}\n.card { padding: 8px; color: red; }\n.card { padding: 16px; }\n.imp { padding: 8px !important; }\n.imp { padding: 16px; }\n.prog { padding-bottom: 16px; }\n.prog { padding-bottom: env(safe-area-inset-bottom); }\n.va-bad { display: block; vertical-align: middle; }\n.va-ok { display: inline-flex; vertical-align: middle; }\n.fl-bad { position: absolute; float: left; }\n.fl-ok { display: flex; float: left; }\n.cnt { display: contents; margin: 12px; background: red; }\n.ell-vis { overflow: visible; text-overflow: ellipsis; resize: both; }\n.brd-none { border-style: none; border-width: 2px; border-color: red; }\n.ct-orphan { container-name: dead-box; }\n.ct-sh { container: dead-sh / inline-size; }\n.ct-live { container-name: live-box; }\n@container live-box (min-width: 400px) { .a { color: blue; } }\n`,
+      `@layer base, components;\n@media (min-width: 768px) {}\n@supports (display: grid) {}\n.card { padding: 8px; color: red; }\n.card { padding: 16px; }\n.imp { padding: 8px !important; }\n.imp { padding: 16px; }\n.prog { padding-bottom: 16px; }\n.prog { padding-bottom: env(safe-area-inset-bottom); }\n.va-bad { display: block; vertical-align: middle; }\n.va-ok { display: inline-flex; vertical-align: middle; }\n.fl-bad { position: absolute; float: left; }\n.fl-ok { display: flex; float: left; }\n.cnt { display: contents; margin: 12px; background: red; }\n.ell-vis { overflow: visible; text-overflow: ellipsis; resize: both; }\n.ell-2v-bad { overflow: visible hidden; text-overflow: ellipsis; }\n.ell-2v-ok { overflow: hidden visible; text-overflow: ellipsis; }\n.brd-none { border-style: none; border-width: 2px; border-color: red; }\n.ct-orphan { container-name: dead-box; }\n.ct-sh { container: dead-sh / inline-size; }\n.ct-live { container-name: live-box; }\n@container live-box (min-width: 400px) { .a { color: blue; } }\n`,
     );
     const probs = checkDoc(cssDoc.ast, cssDoc.src, cssDoc.comments, new Index(), {
       workspaceIndexed: true,
@@ -435,7 +435,7 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(ineffMsgs.some((m) => m.includes('vertical-align'))).toBe(true);
     expect(ineffMsgs.some((m) => m.includes('float') && m.includes('absolute'))).toBe(true);
     expect(ineffMsgs.filter((m) => m.includes('display: contents'))).toHaveLength(2);
-    expect(ineffMsgs.some((m) => m.includes('text-overflow: ellipsis'))).toBe(true);
+    expect(ineffMsgs.filter((m) => m.includes('text-overflow: ellipsis'))).toHaveLength(2);
     expect(ineffMsgs.some((m) => m.includes('resize'))).toBe(true);
     expect(ineffMsgs.filter((m) => m.includes('border-style: none'))).toHaveLength(2);
     // Zero false positives on `.va-ok` and `.fl-ok`
@@ -484,17 +484,17 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     const rmMod = codeActions(modDoc, { start: deadMod[0].start, end: deadMod[0].end }, modProbs).find((a) => a.title.includes('.dead-btn'));
     expect(rmMod).toBeDefined();
 
-    // 4. Opt-in global `unused-selector` (classes, IDs, and Starfall `@template`/`@variant`/`@slot` + `@interface`)
+    // 4. Opt-in global `unused-selector` (Starfall `@template`/`@variant`/`@slot`/`@interface`, respecting `@default` & `@use`)
     const sfDoc = openDoc(
       'file:///ui.sf.css',
-      `@interface dead-iface { @slot body; }\n@template live-card { @variant compact { padding: 4px; } @variant dead-var { opacity: 0.5; } }\n@template dead-card { padding: 8px; }\n`,
+      `@interface dead-iface { @slot body; }\n@template base-tpl { color: red; }\n@template live-card {\n  @use base-tpl;\n  @default auto-on;\n  @variant auto-on { font-weight: 600; }\n  @variant compact { padding: 4px; }\n  @variant dead-var { opacity: 0.5; }\n}\n@template dead-card { padding: 8px; }\n`,
     );
     const sfIdx = new Index();
     sfIdx.set(sfDoc.info);
     const sfProbs = checkDoc(sfDoc.ast, sfDoc.src, sfDoc.comments, sfIdx, {
       workspaceIndexed: true,
       severityOverrides: { 'unused-selector': 'hint' },
-      isSymbolUsed: () => false,
+      isSymbolUsed: (_kind, name) => countWordOccurrencesAtLeast(sfDoc.src, name, 2),
       isCodeWordUsed: (w) => w === 'live-card' || w === 'compact',
       isWordInOtherStylesheets: () => false,
     });
@@ -502,5 +502,16 @@ describe('CSS Color 4, Specificity, Diagnostics, Actions, Formatter & Adjacencie
     expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('dead-card'))).toBe(true);
     expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('dead-var'))).toBe(true);
     expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('live-card'))).toBe(false);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('base-tpl'))).toBe(false);
+    expect(sfProbs.some((p) => p.code === 'unused-selector' && p.message.includes('auto-on'))).toBe(false);
+
+    // 5. Exact 53-bit `WordIndex.fileHas` matches exact tokens per file
+    const wi = new WordIndex();
+    wi.set('file:///a.css', '.alpha { color: red; }');
+    wi.set('file:///b.css', '.beta { color: blue; }');
+    expect(wi.fileHas('file:///a.css', 'alpha')).toBe(true);
+    expect(wi.fileHas('file:///a.css', 'beta')).toBe(false);
+    expect(wi.hasInOtherFile('alpha', 'file:///b.css')).toBe(true);
+    expect(wi.hasInOtherFile('alpha', 'file:///a.css')).toBe(false);
   });
 });
