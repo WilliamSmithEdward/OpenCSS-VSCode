@@ -58,7 +58,9 @@ export interface McpWorkspaceContext {
   readonly docs: ReadonlyMap<string, IndexedDocEntry>;
   readWorkspaceFile(filePath: string): { path: string; relPath: string; uri: string; content: string } | undefined;
   existsRelative(fromFilePath: string, importTarget: string): boolean;
-  isSymbolUsed(name: string, defUri: string, defSrc: string): boolean;
+  isSymbolUsed(name: string, defUri: string, defSrc: string, defComments?: readonly { start: number; end: number }[]): boolean;
+  isCodeWordUsed?(word: string): boolean;
+  isWordInOtherStylesheets?(word: string, defUri: string): boolean;
   markupFiles?(word: string): readonly { relPath: string; content: string }[];
 }
 
@@ -91,12 +93,13 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'opencss_dead_code',
     description:
-      'Audit a stylesheet or the entire workspace for dead CSS: unreferenced @keyframes, SCSS @mixin/@function/%placeholder, Starfall @macro, empty rulesets, ineffective/no-op declarations (e.g. z-index with position:static, width on display:inline), broken relative @import/@use/@forward paths, and optional unused --custom-properties.',
+      'Audit a stylesheet or the entire workspace for dead CSS: unreferenced @keyframes, SCSS @mixin/@function/%placeholder/$_var/@use, container-name, Starfall @macro/@interface, unused CSS Module classes, empty rulesets and empty @media/@supports/@container/@scope blocks, ineffective no-op declarations, dead sibling rule overrides, broken relative @import/@use/@forward paths, and optional unreferenced global selectors/Starfall templates and --custom-properties (cross-checked against HTML/JSX/Vue/Svelte/Astro/Twig/PHP/JS/TS).',
     inputSchema: {
       type: 'object',
       properties: {
         filePath: { type: 'string', description: 'Optional workspace-relative or absolute path to audit a single stylesheet; omit to audit the entire workspace.' },
-        includeCustomProperties: { type: 'boolean', description: 'Also flag unreferenced --custom-properties in stylesheets (default: false; opt-in since JS may read them).' },
+        includeSelectors: { type: 'boolean', description: 'Also flag unreferenced global .class, #id, and Starfall @template/@variant/@slot declarations across HTML/JSX/Vue/Svelte/Astro/Twig/PHP/JS/TS (default: false; CSS Module classes are always checked).' },
+        includeCustomProperties: { type: 'boolean', description: 'Also flag unreferenced --custom-properties across stylesheets and markup/JS/TS (default: false).' },
         limit: { type: 'number', description: 'Maximum findings to return (default: 100, max: 500).' },
       },
       additionalProperties: false,
@@ -414,12 +417,20 @@ function lintSingleDoc(
       const lc = lineColAt(doc.src, ve.start);
       out.push({ code: ve.code, severity: 'warning', line: lc.line, column: lc.column, message: ve.message });
     }
+    const isCssModule = Boolean(absPath && /\.module\.(?:css|scss|less|pcss)$/i.test(absPath));
     const problems: Problem[] = checkDoc(doc.ast, doc.src, doc.comments, ctx.index, {
       problems: true,
       severityOverrides: opts.severityOverrides,
       workspaceIndexed: ctx.docs.size > 0,
+      isCssModule,
       isSymbolUsed: opts.checkUnused
-        ? (_kind, name) => ctx.isSymbolUsed(name, doc.uri, doc.src)
+        ? (_kind, name) => ctx.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
+        : undefined,
+      isCodeWordUsed: opts.checkUnused && ctx.isCodeWordUsed
+        ? (word) => ctx.isCodeWordUsed!(word)
+        : undefined,
+      isWordInOtherStylesheets: opts.checkUnused && ctx.isWordInOtherStylesheets
+        ? (word) => ctx.isWordInOtherStylesheets!(word, doc.uri)
         : undefined,
     });
     for (const p of problems) {
@@ -541,6 +552,7 @@ export function callMcpTool(
 
     case 'opencss_dead_code': {
       const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      const includeSelectors = args.includeSelectors === true;
       const includeCustomProperties = args.includeCustomProperties === true;
       const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' ? Math.floor(args.limit) : 100));
       const severityOverrides: Record<string, Severity> = {};
@@ -548,6 +560,8 @@ export function callMcpTool(
       severityOverrides['empty-ruleset'] = 'hint';
       severityOverrides['ineffective-property'] = 'hint';
       severityOverrides['unused-symbol'] = 'hint';
+      severityOverrides['duplicate-property'] = 'hint';
+      severityOverrides['unused-selector'] = includeSelectors ? 'hint' : 'off';
       severityOverrides['unused-custom-property'] = includeCustomProperties ? 'hint' : 'off';
 
       const targets: IndexedDocEntry[] = [];
@@ -581,9 +595,15 @@ export function callMcpTool(
           severityOverrides,
         });
         for (const d of diags) {
-          if (d.code !== 'unused-symbol' && d.code !== 'unused-custom-property' && d.code !== 'empty-ruleset' && d.code !== 'ineffective-property' && d.code !== 'broken-import') {
-            continue;
-          }
+          const isDead =
+            d.code === 'unused-symbol' ||
+            d.code === 'unused-custom-property' ||
+            d.code === 'unused-selector' ||
+            d.code === 'empty-ruleset' ||
+            d.code === 'ineffective-property' ||
+            d.code === 'broken-import' ||
+            (d.code === 'duplicate-property' && d.unnecessary === true);
+          if (!isDead) continue;
           if (findings.length >= limit) break;
           findings.push({
             file: entry.relPath,

@@ -216,6 +216,12 @@
         "category": "OpenCSS"
       },
       {
+        "command": "opencss.auditDeadCss",
+        "title": "%commands.auditDeadCss.title%",
+        "category": "OpenCSS",
+        "icon": "$(trash)"
+      },
+      {
         "command": "opencss.analyseWorkspace",
         "title": "%commands.analyseWorkspace.title%",
         "category": "OpenCSS",

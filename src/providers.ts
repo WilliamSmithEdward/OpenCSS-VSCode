@@ -10,7 +10,7 @@ import {
   codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, type SortOrder,
 } from './core/actions';
 import { pathAt } from './core/ast';
-import { checkDoc, type Severity } from './core/checks';
+import { checkDoc, DIAGNOSTIC_CODES, type Severity } from './core/checks';
 import { formatHex, formatHsl, formatOklch, formatRgb, parseColor } from './core/color';
 import { compileErrors } from './core/compile';
 import { formatCss, formatCssRange } from './core/format';
@@ -281,12 +281,20 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       }
 
       const severityOverrides = cfg.get<Record<string, Severity>>('diagnostics.severity', {});
+      const isCssModule = /\.module\.(?:css|scss|less|pcss)$/i.test(uri.fsPath);
       const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
         problems: cfg.get<boolean>('diagnostics.problems', true),
         severityOverrides,
         workspaceIndexed: workspace.indexed,
+        isCssModule,
         isSymbolUsed: workspace.indexed
-          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src)
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
+          : undefined,
+        isCodeWordUsed: workspace.codeIndexed
+          ? (word) => workspace.isCodeWordUsed(word)
+          : undefined,
+        isWordInOtherStylesheets: workspace.indexed
+          ? (word) => workspace.isWordInOtherStylesheets(word, doc.uri)
           : undefined,
       });
       for (const p of problems) {
@@ -1348,6 +1356,113 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     }
   });
 
+  const auditDeadCssCmd = vscode.commands.registerCommand('opencss.auditDeadCss', async () => {
+    await workspace.ready;
+    workspace.flush();
+    const deadOverrides: Record<string, Severity> = {};
+    for (const code of DIAGNOSTIC_CODES) deadOverrides[code] = 'off';
+    deadOverrides['empty-ruleset'] = 'hint';
+    deadOverrides['ineffective-property'] = 'hint';
+    deadOverrides['unused-symbol'] = 'hint';
+    deadOverrides['unused-custom-property'] = 'hint';
+    deadOverrides['unused-selector'] = 'hint';
+    deadOverrides['duplicate-property'] = 'hint';
+
+    interface DeadPickItem extends vscode.QuickPickItem {
+      uri: vscode.Uri;
+      range: vscode.Range;
+    }
+    const items: DeadPickItem[] = [];
+    const seenUris = new Set<string>();
+
+    const auditOne = (uri: vscode.Uri, doc: Doc): void => {
+      if (items.length >= 500) return;
+      const cfg = vscode.workspace.getConfiguration('opencss', uri);
+      if (matchesAny(uri.fsPath, getDiagExcludes(cfg))) return;
+      const isCssModule = /\.module\.(?:css|scss|less|pcss)$/i.test(uri.fsPath);
+      const problems = checkDoc(doc.ast, doc.src, doc.comments, workspace.index, {
+        problems: true,
+        severityOverrides: deadOverrides,
+        workspaceIndexed: workspace.indexed,
+        isCssModule,
+        isSymbolUsed: workspace.indexed
+          ? (_kind, name) => workspace.isSymbolUsed(name, doc.uri, doc.src, doc.comments)
+          : undefined,
+        isCodeWordUsed: workspace.codeIndexed
+          ? (word) => workspace.isCodeWordUsed(word)
+          : undefined,
+        isWordInOtherStylesheets: workspace.indexed
+          ? (word) => workspace.isWordInOtherStylesheets(word, doc.uri)
+          : undefined,
+      });
+      const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+      const rel = folder ? relative(folder, uri.fsPath) : basename(uri.fsPath);
+      for (const p of problems) {
+        if (items.length >= 500) break;
+        if (p.code === 'duplicate-property' && !p.unnecessary) continue;
+        const r = rangeOf(doc, p);
+        items.push({
+          label: `$(warning) ${p.message}`,
+          description: `${rel}:${r.start.line + 1} · ${p.code}`,
+          uri,
+          range: r,
+        });
+      }
+      if (uri.scheme === 'file') {
+        const baseDir = dirname(uri.fsPath);
+        for (const imp of doc.info.imports) {
+          if (items.length >= 500) break;
+          if (!imp.target.startsWith('./') && !imp.target.startsWith('../')) continue;
+          const resolved = resolve(baseDir, imp.target);
+          const dir = dirname(resolved);
+          const base = basename(resolved);
+          const candidates = [
+            resolved, `${resolved}.css`, `${resolved}.scss`, `${resolved}.less`,
+            `${resolved}.sf.css`, `${resolved}.sf`,
+            resolve(dir, `_${base}`), resolve(dir, `_${base}.scss`), resolve(dir, `_${base}.css`),
+          ];
+          if (!candidates.some((c) => existsSync(c))) {
+            const r = rangeOf(doc, imp.span);
+            items.push({
+              label: `$(warning) ${vscode.l10n.t("Cannot find imported stylesheet '{0}'", imp.target)}`,
+              description: `${rel}:${r.start.line + 1} · broken-import`,
+              uri,
+              range: r,
+            });
+          }
+        }
+      }
+    };
+
+    for (const d of vscode.workspace.textDocuments) {
+      if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) {
+        seenUris.add(d.uri.toString());
+        auditOne(d.uri, workspace.doc(d));
+      }
+    }
+    for (const [uriStr, entry] of workspace.trackedFiles) {
+      if (items.length >= 500) break;
+      if (seenUris.has(uriStr)) continue;
+      const text = await workspace.docTextByUri(uriStr);
+      if (text === undefined) continue;
+      auditOne(vscode.Uri.parse(uriStr), openDoc(uriStr, text, entry.info.dialect));
+    }
+
+    if (items.length === 0) {
+      void vscode.window.showInformationMessage(vscode.l10n.t('OpenCSS Dead CSS Audit: no dead CSS findings in the workspace.'));
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(items, {
+      title: vscode.l10n.t('OpenCSS Dead CSS Audit ({0} finding(s))', items.length),
+      matchOnDescription: true,
+      placeHolder: vscode.l10n.t('Select a finding to jump to its declaration'),
+    });
+    if (picked) {
+      const doc = await vscode.workspace.openTextDocument(picked.uri);
+      await vscode.window.showTextDocument(doc, { selection: picked.range });
+    }
+  });
+
   const formatFilesCmd = vscode.commands.registerCommand('opencss.formatFiles', async (targetUri?: vscode.Uri) => {
     const folder = targetUri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
     if (!folder) return;
@@ -1422,6 +1537,7 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     copySelectorCmd,
     showDepsCmd,
     showDependantsCmd,
+    auditDeadCssCmd,
     formatFilesCmd,
     vscode.window.onDidChangeActiveTextEditor(() => updateStatusBar()),
     workspace.onDidChange(() => {

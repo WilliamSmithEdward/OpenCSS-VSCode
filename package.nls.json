@@ -18,6 +18,7 @@
   "commands.convertPxRem.title": "Convert px <-> rem in File",
   "commands.formatFiles.title": "Format CSS Files...",
   "commands.organizeImports.title": "Organize @import / @use Statements",
+  "commands.auditDeadCss.title": "Audit Dead CSS Across Workspace",
   "commands.analyseWorkspace.title": "Analyse Workspace (Stylelint)",
   "commands.starfallExplain.title": "StarfallCSS: Explain data-sf Attribute",
   "commands.starfallCheck.title": "StarfallCSS: Check Workspace",
