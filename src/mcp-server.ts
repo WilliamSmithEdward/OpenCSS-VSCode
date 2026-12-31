@@ -490,7 +490,7 @@ export function createMcpMessageHandler(
 function startStdioServer(): void {
   const roots = resolveWorkspaceRoots(process.argv.slice(2), process.env);
   const excludes = parseExcludeGlobs(process.env);
-  const version = process.env.OPENCSS_VERSION || '1.2.1';
+  const version = process.env.OPENCSS_VERSION || '1.2.2';
   const workspace = new StdioWorkspaceIndex(roots, excludes);
   const handle = createMcpMessageHandler(workspace, version);
 

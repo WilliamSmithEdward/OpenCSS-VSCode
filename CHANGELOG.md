@@ -2,6 +2,14 @@
 
 All notable changes to OpenCSS will be documented in this file.
 
+## 1.2.2
+
+- **Eliminated remaining stale VS Code diagnostic paths across Stylelint, StarfallCSS CLI, built-in diagnostics, and workspace indexing**:
+  - Guarded async Stylelint and `starfall check` CLI completions with open-document version/dirty snapshots and run-generation counters so in-flight runs never overwrite live dirty buffers, and queued trailing re-runs for rapid saves instead of dropping them.
+  - Normalized Windows drive-letter casing when matching/clearing CLI diagnostics and added lifecycle watchers (`FileSystemWatcher` for external disk edits/deletes, `onDidDeleteFiles`, `onDidRenameFiles`, `onDidChangeWorkspaceFolders`, and config toggles); editing a `.sf.css` / `.sf` file now clears dependent Starfall CLI diagnostics immediately, and `starfall.check = onSave` now covers Blade, JS, and TS files.
+  - Refreshed open markup diagnostics on configuration changes (including `opencss.markupIntegration`) and applied `diagnostics.exclude` to markup checks; cleared diagnostics on language-mode switches to non-CSS/markup, on closing `untitled:` or markup documents in `'workspace'` scope, and on file deletes/renames/creates.
+  - Fixed an async race where `sweepWorkspaceDiagnostics` could overwrite newly opened/edited tabs with on-disk text, honored per-folder `opencss.diagnostics.scope` in multi-root workspaces, reset `workspace.indexed` during re-scans, purged deleted/rejected/oversized files from the workspace index, and cleared stale TODO decorations and status-bar items on language switches and split-pane visibility changes.
+
 ## 1.2.1
 
 - Omit `cwd` from `McpStdioServerDefinition` so VS Code no longer flags the built-in OpenCSS MCP server as "Partially supported" (`workingDirectoryNotPortable`); all workspace roots continue to be passed explicitly via `OPENCSS_WORKSPACE_ROOTS`.

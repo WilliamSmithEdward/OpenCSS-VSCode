@@ -4,7 +4,7 @@
  */
 import { existsSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, dirname, relative, resolve } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import {
   codeActions, convertPxRemEdits, fixAllEdits, organizeImportsEdits, sortAllProperties, type SortOrder,
@@ -112,17 +112,21 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const update = (editor: vscode.TextEditor | undefined): void => {
-    if (!editor || !isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) return;
+    if (!editor) return;
+    if (!isStyleLanguage(editor.document.languageId) || !isRealDocumentUri(editor.document.uri)) {
+      shown.delete(editor.document.uri.toString());
+      editor.setDecorations(deco, []);
+      return;
+    }
     const keywords = vscode.workspace.getConfiguration('opencss', editor.document.uri)
       .get<string[]>('todo.keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
-    if (keywords.length === 0) {
+    const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (escaped.length === 0) {
       shown.set(editor.document.uri.toString(), []);
       editor.setDecorations(deco, []);
       return;
     }
     const doc = workspace.doc(editor.document);
-    const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
-    if (escaped.length === 0) return;
     const re = new RegExp(`\\b(?:${escaped.join('|')})\\b`, 'g');
     const ranges: vscode.Range[] = [];
     for (const c of doc.comments) {
@@ -160,6 +164,13 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
         shown.clear();
       }),
       vscode.window.onDidChangeActiveTextEditor(update),
+      vscode.window.onDidChangeVisibleTextEditors((editors) => {
+        for (const ed of editors) update(ed);
+      }),
+      vscode.workspace.onDidOpenTextDocument((d) => {
+        const ed = vscode.window.visibleTextEditors.find((v) => v.document === d);
+        if (ed) update(ed);
+      }),
       vscode.workspace.onDidChangeTextDocument((e) => {
         if (!isStyleLanguage(e.document.languageId) || !isRealDocumentUri(e.document.uri)) return;
         const ed = vscode.window.visibleTextEditors.find((v) => v.document === e.document);
@@ -327,6 +338,22 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   };
 
   const MARKUP_DIAG_LANGS = new Set(['html', 'javascriptreact', 'typescriptreact', 'vue', 'svelte', 'astro', 'php', 'twig', 'blade', 'javascript', 'typescript']);
+  const IS_WIN = process.platform === 'win32';
+
+  const deleteDiagsUnderUri = (targetUri: vscode.Uri): void => {
+    diags.delete(targetUri);
+    if (targetUri.scheme !== 'file') return;
+    const normTarget = IS_WIN ? resolve(targetUri.fsPath).toLowerCase() : resolve(targetUri.fsPath);
+    const prefix = normTarget.endsWith(sep) ? normTarget : `${normTarget}${sep}`;
+    const toDelete: vscode.Uri[] = [];
+    diags.forEach((u) => {
+      if (u.scheme !== 'file') return;
+      const n = IS_WIN ? resolve(u.fsPath).toLowerCase() : resolve(u.fsPath);
+      if (n === normTarget || n.startsWith(prefix)) toDelete.push(u);
+    });
+    for (const u of toDelete) diags.delete(u);
+  };
+
   const computeMarkupDiagnostics = (document: vscode.TextDocument): void => {
     if (disposed || !MARKUP_DIAG_LANGS.has(document.languageId)) return;
     if (!isRealDocumentUri(document.uri)) {
@@ -334,7 +361,11 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
       return;
     }
     const cfg = vscode.workspace.getConfiguration('opencss', document.uri);
-    if (!cfg.get<boolean>('markupIntegration', true) || !cfg.get<boolean>('diagnostics.enable', true)) {
+    if (
+      !cfg.get<boolean>('markupIntegration', true) ||
+      !cfg.get<boolean>('diagnostics.enable', true) ||
+      matchesAny(document.uri.fsPath, getDiagExcludes(cfg))
+    ) {
       diags.delete(document.uri);
       return;
     }
@@ -377,36 +408,60 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
   const sweepWorkspaceDiagnostics = async (): Promise<void> => {
     if (disposed) return;
     const gen = ++sweepGen;
-    const scope = vscode.workspace.getConfiguration('opencss').get<string>('diagnostics.scope', 'open');
     const openKeys = new Set(
       vscode.workspace.textDocuments
         .filter((d) => (isStyleLanguage(d.languageId) || MARKUP_DIAG_LANGS.has(d.languageId)) && isRealDocumentUri(d.uri))
         .map((d) => d.uri.toString()),
     );
-    if (scope !== 'workspace') {
-      // Clear diagnostics for closed files when switching back to 'open' scope
-      const toDelete: vscode.Uri[] = [];
-      diags.forEach((uri) => {
-        if (!openKeys.has(uri.toString())) toDelete.push(uri);
-      });
-      for (const u of toDelete) diags.delete(u);
-      return;
-    }
-    // Prune diagnostics for deleted/untracked closed files
+
+    // Prune closed diagnostics whose scope is not 'workspace' or that are no longer tracked
     const staleUris: vscode.Uri[] = [];
     diags.forEach((uri) => {
       const key = uri.toString();
-      if (!openKeys.has(key) && !workspace.trackedFiles.has(key)) staleUris.push(uri);
+      if (openKeys.has(key)) return;
+      const scope = vscode.workspace.getConfiguration('opencss', uri).get<string>('diagnostics.scope', 'open');
+      if (scope !== 'workspace' || !workspace.trackedFiles.has(key)) {
+        staleUris.push(uri);
+      }
     });
     for (const u of staleUris) diags.delete(u);
 
     for (const [uriStr, entry] of workspace.trackedFiles) {
       if (disposed || gen !== sweepGen) return;
       if (openKeys.has(uriStr)) continue;
+      const uri = vscode.Uri.parse(uriStr);
+      const cfg = vscode.workspace.getConfiguration('opencss', uri);
+      if (cfg.get<string>('diagnostics.scope', 'open') !== 'workspace') {
+        diags.delete(uri);
+        continue;
+      }
+      if (!cfg.get<boolean>('diagnostics.enable', true) || matchesAny(uri.fsPath, getDiagExcludes(cfg))) {
+        diags.delete(uri);
+        continue;
+      }
       const text = await workspace.docTextByUri(uriStr);
       if (disposed || gen !== sweepGen) return;
-      if (text === undefined) continue;
-      computeDiagnosticsForDoc(vscode.Uri.parse(uriStr), openDoc(uriStr, text, entry.info.dialect));
+      // Re-check if the file was opened (and potentially edited) while reading from disk
+      if (vscode.workspace.textDocuments.some((d) => d.uri.toString() === uriStr)) continue;
+      if (text === undefined) {
+        diags.delete(uri);
+        continue;
+      }
+      computeDiagnosticsForDoc(uri, openDoc(uriStr, text, entry.info.dialect));
+    }
+  };
+
+  const refreshOpenDiagnostics = (): void => {
+    for (const d of vscode.workspace.textDocuments) {
+      if (!isRealDocumentUri(d.uri)) {
+        diags.delete(d.uri);
+      } else if (isStyleLanguage(d.languageId)) {
+        computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+      } else if (MARKUP_DIAG_LANGS.has(d.languageId)) {
+        computeMarkupDiagnostics(d);
+      } else if (diags.has(d.uri)) {
+        diags.delete(d.uri);
+      }
     }
   };
 
@@ -1371,33 +1426,57 @@ export function registerProviders(workspace: Workspace, tools: ToolsController):
     vscode.window.onDidChangeActiveTextEditor(() => updateStatusBar()),
     workspace.onDidChange(() => {
       updateStatusBar();
-      for (const d of vscode.workspace.textDocuments) {
-        if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
-      }
+      refreshOpenDiagnostics();
       scheduleWorkspaceSweep();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('opencss.diagnostics.exclude')) {
         diagExcludeCache.clear();
       }
-      if (e.affectsConfiguration('opencss.diagnostics') || e.affectsConfiguration('opencss.target')) {
-        for (const d of vscode.workspace.textDocuments) {
-          if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
-        }
+      if (
+        e.affectsConfiguration('opencss.diagnostics') ||
+        e.affectsConfiguration('opencss.target') ||
+        e.affectsConfiguration('opencss.markupIntegration')
+      ) {
+        refreshOpenDiagnostics();
         scheduleWorkspaceSweep();
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleDiagnostics(e.document)),
     vscode.workspace.onDidOpenTextDocument((d) => {
-      if (!isRealDocumentUri(d.uri)) return;
+      updateStatusBar();
+      if (!isRealDocumentUri(d.uri)) {
+        diags.delete(d.uri);
+        return;
+      }
       if (isStyleLanguage(d.languageId)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
       else if (MARKUP_DIAG_LANGS.has(d.languageId)) computeMarkupDiagnostics(d);
+      else if (diags.has(d.uri)) diags.delete(d.uri);
     }),
     vscode.workspace.onDidCloseTextDocument((d) => {
       const prev = diagTimers.get(d.uri.toString());
       if (prev) { clearTimeout(prev); diagTimers.delete(d.uri.toString()); }
       const scope = vscode.workspace.getConfiguration('opencss', d.uri).get<string>('diagnostics.scope', 'open');
-      if (scope !== 'workspace') diags.delete(d.uri);
+      // Always clear untitled and markup docs (only file-backed stylesheets participate in workspace sweeps)
+      if (scope !== 'workspace' || d.uri.scheme !== 'file' || !isStyleLanguage(d.languageId)) {
+        diags.delete(d.uri);
+      }
+    }),
+    vscode.workspace.onDidDeleteFiles((e) => {
+      sweepGen++;
+      for (const uri of e.files) deleteDiagsUnderUri(uri);
+      refreshOpenDiagnostics();
+    }),
+    vscode.workspace.onDidRenameFiles((e) => {
+      sweepGen++;
+      for (const { oldUri } of e.files) deleteDiagsUnderUri(oldUri);
+      refreshOpenDiagnostics();
+    }),
+    vscode.workspace.onDidCreateFiles(() => {
+      // Re-evaluate open stylesheets immediately so `broken-import` clears even for excluded/empty newly created files
+      for (const d of vscode.workspace.textDocuments) {
+        if (isStyleLanguage(d.languageId) && isRealDocumentUri(d.uri)) computeDiagnosticsForDoc(d.uri, workspace.doc(d));
+      }
     }),
   ];
 }
