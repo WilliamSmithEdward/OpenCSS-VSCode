@@ -49,6 +49,7 @@
   "main": "./out/extension.js",
   "l10n": "./l10n",
   "activationEvents": [
+    "onStartupFinished",
     "onLanguage:css",
     "onLanguage:scss",
     "onLanguage:less",
@@ -67,7 +68,8 @@
         "opencss.prettier.command",
         "opencss.biome.command",
         "opencss.lightningcss.command",
-        "opencss.starfall.command"
+        "opencss.starfall.command",
+        "opencss.mcp.enable"
       ]
     }
   },

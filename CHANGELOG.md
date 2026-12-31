@@ -5,7 +5,8 @@ All notable changes to OpenCSS will be documented in this file.
 ## 1.2.1
 
 - Omit `cwd` from `McpStdioServerDefinition` so VS Code no longer flags the built-in OpenCSS MCP server as "Partially supported" (`workingDirectoryNotPortable`); all workspace roots continue to be passed explicitly via `OPENCSS_WORKSPACE_ROOTS`.
-- Keep workspace roots empty when `OPENCSS_WORKSPACE_ROOTS` is explicitly `"[]"` (empty VS Code window) instead of falling back to `process.cwd()`.
+- Add `"onStartupFinished"` activation (with zero idle status-bar clutter or empty-window disk scans) so the OpenCSS MCP server appears immediately in VS Code's `Chat: Open Customizations -> MCP Servers` list even before opening a stylesheet.
+- Add `opencss.mcp.enable` to `capabilities.untrustedWorkspaces.restrictedConfigurations`, allow-list only declared prompt arguments in `prompts/get`, and keep workspace roots empty when `OPENCSS_WORKSPACE_ROOTS` is explicitly `"[]"`.
 
 ## 1.2.0
 

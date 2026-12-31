@@ -353,7 +353,9 @@ export class Workspace implements vscode.Disposable {
           }
         }
 
-        const uris = await vscode.workspace.findFiles(STYLE_GLOB, this.excludeGlob());
+        const uris = (vscode.workspace.workspaceFolders?.length ?? 0) > 0
+          ? await vscode.workspace.findFiles(STYLE_GLOB, this.excludeGlob())
+          : [];
         for (let i = 0; i < uris.length; i += BATCH) {
           if (this.disposed || gen !== this.scanGen) return;
           await Promise.all(

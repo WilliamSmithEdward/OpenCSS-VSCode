@@ -363,8 +363,6 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 export function createMcpMessageHandler(
   workspace: StdioWorkspaceIndex,
   serverVersion: string,
@@ -470,12 +468,15 @@ export function createMcpMessageHandler(
 
     if (method === 'prompts/get') {
       const promptName = typeof params?.name === 'string' ? params.name : '';
+      const promptDef = MCP_PROMPTS.find((p) => p.name === promptName);
+      if (!promptDef) return err(-32602, `Unknown prompt: ${promptName}`);
+      const allowedKeys = new Set((promptDef.arguments ?? []).map((a) => a.name));
       const rawArgs = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
         ? (params.arguments as Record<string, unknown>)
         : {};
       const strArgs = Object.create(null) as Record<string, string>;
       for (const [k, v] of Object.entries(rawArgs)) {
-        if (!FORBIDDEN_ARG_KEYS.has(k) && typeof v === 'string') strArgs[k] = v;
+        if (allowedKeys.has(k) && typeof v === 'string') strArgs[k] = v;
       }
       const prompt = getMcpPrompt(promptName, strArgs);
       if (!prompt) return err(-32602, `Unknown prompt: ${promptName}`);
